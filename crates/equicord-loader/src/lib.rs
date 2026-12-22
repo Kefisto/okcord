@@ -296,6 +296,7 @@ fn install_hooks(host: &Option<Image>) -> Vec<String> {
         #[cfg(target_arch = "x86_64")]
         {
             status.push(patches::pin_dms::install(host));
+            status.push(patches::friend_rows::install(host));
             status.push(patches::muted_servers_activity_badge::install(host));
             status.push(patches::no_unblock_to_jump::install(host));
             status.push(patches::no_onboarding_delay::install(host));

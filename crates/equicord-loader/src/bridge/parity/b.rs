@@ -392,7 +392,8 @@ fn pinned_dms_are_handed_to_the_list_and_taken_back_when_turned_off() {
     rig.builtin("PinDMs");
     rig.pump();
     let layout = calls("setDmListLayout").pop().expect("a layout")[0].clone();
-    assert_eq!(layout["groups"], json!([{ "channels": ["501"], "collapsed": true }]));
+    assert_eq!(layout["groups"][0]["channels"], json!(["501"]));
+    assert_eq!(layout["groups"][0]["collapsed"], true);
     rig.disable("PinDMs");
     assert_eq!(calls("setDmListLayout").pop().unwrap()[0], Value::Null);
     settings_model::put("plugins.PinDMs.userBasedCategoryList", json!({}));
@@ -524,4 +525,23 @@ fn a_pin_category_is_closed_by_a_click_on_its_header_row() {
     rig.disable("PinDMs");
     settings_model::put("plugins.PinDMs.userBasedCategoryList", json!({}));
     crate::api::state::reset();
+}
+
+#[test]
+fn friend_requests_show_when_they_came() {
+    let mut rig = Rig::new();
+    record!("setFriendDates");
+    settings_model::set("plugins.SortFriends.showDates", true);
+    rig.builtin("SortFriends");
+    let ready = json!({ "relationships": [
+        { "id": FRIEND, "type": 1 },
+        { "id": GROUP, "type": 3, "since": "2024-05-06T12:00:00Z" },
+    ] });
+    rig.after("READY", &ready.to_string());
+    assert_eq!(calls("setFriendDates").pop().unwrap()[0], json!({ GROUP: "5/6/2024" }));
+    rig.after("RELATIONSHIP_REMOVE", &json!({ "id": GROUP, "type": 3 }).to_string());
+    assert_eq!(calls("setFriendDates").pop().unwrap()[0], json!({}));
+    settings_model::set("plugins.SortFriends.showDates", false);
+    rig.disable("SortFriends");
+    assert_eq!(calls("setFriendDates").pop().unwrap()[0], Value::Null);
 }

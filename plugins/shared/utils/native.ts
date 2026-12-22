@@ -47,6 +47,7 @@ export const setChannelLooks = equicord.native.setChannelLooks?.bind(equicord.na
 export const openRoleSettings = equicord.native.openRoleSettings?.bind(equicord.native);
 export const setRoleDotCopy = equicord.native.setRoleDotCopy?.bind(equicord.native);
 export const drawsDmHeaders = equicord.native.drawsDmHeaders?.bind(equicord.native);
+export const setFriendDates = equicord.native.setFriendDates?.bind(equicord.native);
 export const redrawChannelRows = equicord.native.redrawChannelRows?.bind(equicord.native);
 export const setSuggestedServerEmojis = equicord.native.setSuggestedServerEmojis?.bind(equicord.native);
 export const setFavoriteEmojisFirst = equicord.native.setFavoriteEmojisFirst?.bind(equicord.native);

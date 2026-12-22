@@ -1002,6 +1002,8 @@ declare namespace Equicord {
         setRoleColors?(places: { chatMentions?: boolean; memberList?: boolean; voiceUsers?: boolean; messageText?: number; }): void;
         /** Colors names even while the role color setting shows dots. */
         setColoredNamesWithDots?(enabled: boolean): void;
+        /** A short text on the rows of these users on the Friends page, by user id. Null for none. Windows x64 only. */
+        setFriendDates?(dates: Record<string, string> | null): void;
         /** Whether a click on a role dot copies the role's color, and one on a role in a profile. x86-64 only. */
         setRoleDotCopy?(on: { dots: boolean; profiles: boolean; }): void;
         /** The CSS color a name has in the chat of a server, null for none. */

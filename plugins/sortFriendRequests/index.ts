@@ -2,6 +2,7 @@ import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
 import { registerStyle } from "@api/Styles";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { setFriendDates } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const STORE_KEY = "SortFriendRequests_receivedAt";
@@ -33,10 +34,19 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Show dates on friend requests",
         default: false,
-        restartNeeded: true,
-        hidden: true,
+        hidden: () => !setFriendDates,
+        onChange: showDates,
     },
 });
+
+/** Discord's own date, or when the request was first seen here. */
+function showDates(): void {
+    const dates = Object.entries(receivedAt).map(([id, at]) => {
+        const date = new Date(at);
+        return [id, `${date.getMonth() + 1}/${date.getDate()}/${date.getFullYear()}`];
+    });
+    setFriendDates?.(running && settings.store.showDates ? Object.fromEntries(dates) : null);
+}
 
 function parseSince(since: unknown): number | null {
     if (typeof since === "number" && Number.isFinite(since)) return since;
@@ -63,10 +73,12 @@ definePlugin({
         if (running && saved && typeof saved === "object") {
             receivedAt = { ...saved, ...receivedAt };
         }
+        showDates();
     },
 
     stop() {
         running = false;
+        showDates();
         disposeStyle?.();
         disposeStyle = null;
         receivedAt = {};
@@ -124,6 +136,7 @@ definePlugin({
                 }
             }
             if (dirty) void DataStore.set(STORE_KEY, receivedAt);
+            showDates();
         },
         RELATIONSHIP_ADD(data: Record<string, any>) {
             const id = String(data?.id ?? data?.user_id ?? "");
@@ -144,6 +157,7 @@ definePlugin({
                     void DataStore.set(STORE_KEY, receivedAt);
                 }
             }
+            showDates();
         },
         RELATIONSHIP_REMOVE(data: Record<string, any>) {
             const id = String(data?.id ?? data?.user_id ?? "");
@@ -151,6 +165,7 @@ definePlugin({
             if (receivedAt[id]) {
                 delete receivedAt[id];
                 void DataStore.set(STORE_KEY, receivedAt);
+                showDates();
             }
         },
     },

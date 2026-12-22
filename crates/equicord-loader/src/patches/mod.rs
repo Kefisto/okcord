@@ -32,6 +32,8 @@ pub mod disable_call_idle;
 pub mod embed_scripts;
 pub mod font_loader;
 pub mod force_owner_crown;
+#[cfg(target_arch = "x86_64")]
+pub mod friend_rows;
 pub mod gate;
 pub mod gateway;
 pub mod gif_paste;
