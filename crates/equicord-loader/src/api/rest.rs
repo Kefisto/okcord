@@ -915,11 +915,14 @@ mod native {
             return Err(format!("spawn caller not unique ({} matches)", sites.len()));
         };
         let (start, end) = image.function_bounds(site).ok_or("spawn caller has no unwind info")?;
-        let calls = image.calls_in(site, end).into_iter().map(|(_, target)| target);
-        match calls
+        // Linux builds call both through slots, and direct calls alone find the landing pads' drop glue.
+        let calls = image.branches(site, end, Callees::CODE_CALLS);
+        let targets: Vec<_> = calls
+            .into_iter()
+            .map(|(_, target)| target)
             .filter(|target| !(start..end).contains(target))
-            .collect::<Vec<_>>()[..]
-        {
+            .collect();
+        match targets[..] {
             [spawn, join_drop, ..] => Ok([spawn, join_drop]),
             _ => Err("spawn call not found".to_owned()),
         }
