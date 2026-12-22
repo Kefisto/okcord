@@ -55,6 +55,46 @@ fn refresh() {
     *REPORT.lock().unwrap_or_else(|err| err.into_inner()) = None;
 }
 
+static SERVER_TRACE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+// READY carries how long each of Discord's servers took, as JSON in a string: a name, then what it took and called.
+fn trace_lines(node: &Value, depth: usize, lines: &mut Vec<String>) {
+    const MOST_LINES: usize = 200;
+    let Some(node) = node.as_array() else {
+        return;
+    };
+    for pair in node.chunks(2) {
+        let Some(name) = pair[0].as_str() else {
+            continue;
+        };
+        if lines.len() >= MOST_LINES {
+            return;
+        }
+        let details = pair.get(1).unwrap_or(&Value::Null);
+        let took = details["micros"]
+            .as_f64()
+            .map_or(String::new(), |micros| format!(": {:.3}ms", micros / 1000.0));
+        lines.push(format!("{}{name}{took}", "  ".repeat(depth)));
+        trace_lines(&details["calls"], depth + 1, lines);
+    }
+}
+
+pub(crate) fn record_ready(ready: &Value) {
+    let mut lines = Vec::new();
+    for trace in ready["_trace"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        match serde_json::from_str(trace) {
+            Ok(node) => trace_lines(&node, 0, &mut lines),
+            Err(_) => lines.push(trace.to_owned()),
+        }
+    }
+    *SERVER_TRACE.lock().unwrap_or_else(|err| err.into_inner()) = lines;
+}
+
 fn copy_timings() {
     let snapshot = REPORT.lock().unwrap_or_else(|err| err.into_inner()).clone();
     let Some(report) = snapshot else {
@@ -67,7 +107,7 @@ fn copy_timings() {
         return;
     }
     let mut out = String::new();
-    let _ = writeln!(out, "Equicord Startup Timings — {summary}");
+    let _ = writeln!(out, "Okcord Startup Timings — {summary}");
     let _ = writeln!(out, "{:<10} {:<11} {:<9} Event", "Start", "Interval", "Delta");
     for row in rows {
         let _ = writeln!(
@@ -75,6 +115,10 @@ fn copy_timings() {
             "{:<10} {:<11} {:<9} {}",
             row.start, row.interval, row.delta, row.name
         );
+    }
+    let trace = SERVER_TRACE.lock().unwrap_or_else(|err| err.into_inner()).join("\n");
+    if !trace.is_empty() {
+        let _ = writeln!(out, "\nServer Trace\n{trace}");
     }
     std::thread::spawn(move || {
         let ok = plugins::natives::call("copyToClipboard", &serde_json::json!([out]))
@@ -455,6 +499,22 @@ pub fn render(g: &Gpui) -> Div {
         );
     }
     page = g.child(page, table);
+    let trace = SERVER_TRACE.lock().unwrap_or_else(|err| err.into_inner());
+    if !trace.is_empty() {
+        let mut lines = g.card(4.0, 12.0, SURFACE, true);
+        lines = g.child(lines, g.text("Server Trace", 14.0, 700.0, TEXT));
+        for line in trace.iter() {
+            // GPUI drops the spaces a line starts with.
+            let shown = line.trim_start();
+            let indent = g.style(g.div(), |style| {
+                style.px::<1>(style.layout.size, (line.len() - shown.len()) as f32 * 8.0);
+                style.put(style.layout.flex_shrink, 1u64);
+            });
+            let row = g.child(g.flex(g.div()), indent);
+            lines = g.child(lines, g.child(row, g.text(shown, 14.0, 0.0, MUTED)));
+        }
+        page = g.child(page, lines);
+    }
     g.center(page)
 }
 
@@ -477,6 +537,24 @@ mod tests {
         r#"{"target":"startup","message":"startup milestone","fields":{"uptime_ms":225,"milestone":"fully_loaded","delta_ms":7,"utc":"2026-11-29T00:00:01Z"}}"#,
         "\n",
     );
+
+    #[test]
+    fn the_server_trace_of_ready_is_listed_by_depth() {
+        let trace =
+            r#"["gateway-1",{"micros":1500,"calls":["session",{"micros":250,"calls":[]},"presence",{"micros":10}]}]"#;
+        record_ready(&serde_json::json!({ "_trace": [trace, "plain"] }));
+        assert_eq!(
+            *SERVER_TRACE.lock().unwrap(),
+            [
+                "gateway-1: 1.500ms",
+                "  session: 0.250ms",
+                "  presence: 0.010ms",
+                "plain"
+            ]
+        );
+        record_ready(&serde_json::json!({}));
+        assert!(SERVER_TRACE.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn only_the_latest_session_is_loaded() {

@@ -1180,7 +1180,10 @@ extern "C-unwind" fn compose(out: usize, pane: usize, channel: u64, a: usize, b:
     let built = original(out, pane, channel, a, b, c);
     native::ELEMENTS.set(previous);
     // SAFETY: Phoenix built the composer from this pane and its Context, the last argument, on the main thread.
-    let _ = std::panic::catch_unwind(|| unsafe { super::composer::remember(pane, channel, c) });
+    let _ = std::panic::catch_unwind(|| unsafe {
+        super::composer::remember(pane, channel, c);
+        crate::chat::pane::remember(channel, c);
+    });
     built
 }
 

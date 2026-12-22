@@ -1,7 +1,8 @@
 use std::collections::{BTreeSet, HashSet};
+use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use iced_x86::{InstructionInfoFactory, Mnemonic, OpAccess, Register};
 
@@ -10,13 +11,16 @@ use super::locate::{functions_referencing, x86_code};
 use crate::api::settings_model;
 use crate::components::gpui;
 use crate::utils::arguments::forwards;
+use crate::utils::flow;
 use crate::utils::hook::Hook;
 use crate::utils::image::{Bounded, Callees, Image};
+use crate::utils::ops::{Op, Operand};
 
 const HEIGHT_CALLERS_MAX: u32 = 31;
 
 static ROLE_HEADER_HEIGHT_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ROLE_HEADER_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static GROUP_KEY: AtomicBool = AtomicBool::new(false);
 static ACTIVITY: OnceLock<[(usize, usize); 2]> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy)]
@@ -173,6 +177,29 @@ pub fn locate_no_role_headers(image: &Image) -> Result<NoRoleHeadersTargets, Str
     })
 }
 
+/// Whether the header builder compares its first two arguments, a string, with "members".
+fn takes_group_key(image: &Image, header_builder: usize) -> bool {
+    const MEMBERS: i64 = "members".len() as i64;
+    let Some((start, end)) = image.function_bounds(header_builder) else {
+        return false;
+    };
+    let (mut length, mut text) = (false, false);
+    flow::walk::<()>(image, start, end, |insn, state| {
+        if let Op::Compare {
+            lhs: Operand::Reg(lhs),
+            rhs: Operand::Imm(MEMBERS),
+        } = insn.op
+        {
+            length |= state.value(lhs) == flow::Value::Argument(1);
+        }
+        text |= insn
+            .mem
+            .is_some_and(|mem| state.address(mem, 0) == flow::Value::Argument(0));
+        ControlFlow::Continue(())
+    });
+    length && text
+}
+
 fn hides_headers() -> bool {
     catch_unwind(|| gpui::is_ready() && settings_model::get_or("plugins.NoRoleHeaders.enabled", false)).unwrap_or(false)
 }
@@ -232,9 +259,26 @@ extern "C-unwind" fn role_header_detour(
         usize,
     ) -> usize = unsafe { std::mem::transmute(ROLE_HEADER_TRAMP.load(Ordering::Acquire)) };
     let header = original(a, b, c, d, e, f, g, h, i, j, k, l);
-    let Some(native) = better_activities::native().filter(|_| hides_headers()) else {
+    let Some(native) = better_activities::native() else {
         return header;
     };
+    if !hides_headers() {
+        // SAFETY: `install` checked that the first two arguments are the group's key.
+        let color = GROUP_KEY
+            .load(Ordering::Relaxed)
+            .then(|| unsafe { crate::chat::names::header_color(a, b) })
+            .flatten();
+        return match color {
+            // SAFETY: as below. The header sets its text color on this element and its parts inherit it.
+            Some(color) => unsafe {
+                native.styled(header, |style| {
+                    style.put(style.layout.text_color, 1u32);
+                    style.put(style.layout.text_color + 4, color);
+                })
+            },
+            None => header,
+        };
+    }
     // SAFETY: the builder returns an element it owns, the same kind `push_element` returns.
     catch_unwind(AssertUnwindSafe(|| unsafe {
         native.styled(header, |style| style.put(style.layout.display, 3u8))
@@ -254,6 +298,7 @@ pub fn install(image: &Image) -> String {
         return refusal;
     }
     let _ = ACTIVITY.set(targets.activity);
+    GROUP_KEY.store(takes_group_key(image, targets.header_builder), Ordering::Relaxed);
     // SAFETY: `hookable` matched the argument counts of both detours and the builder's return value.
     match unsafe {
         Hook::install_all(&[
@@ -292,6 +337,9 @@ mod tests {
             let targets = locate_no_role_headers(&image).expect(variable);
             let native = better_activities::locate(&image).expect(variable)[0];
             hookable(&image, &targets, native.push_element).expect(variable);
+            if !image.arm64 {
+                assert!(takes_group_key(&image, targets.header_builder), "{variable}: group key");
+            }
             let mut pins = Pins::open(&image, "no_role_headers");
             pins.pin("header_height", Address(targets.height_fn - image.base));
             pins.pin("header_builder", Address(targets.header_builder - image.base));

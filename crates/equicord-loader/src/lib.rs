@@ -1,5 +1,6 @@
 mod api;
 mod bridge;
+mod chat;
 mod components;
 mod patches;
 mod plugin_api;
@@ -116,27 +117,28 @@ fn save_active_answers(host: &Image) -> Option<String> {
     save_answers(host, active.as_deref()?)
 }
 
-fn on_attach() {
-    let attach_started = Instant::now();
-    let host = Image::host();
-    let answers = host.as_ref().map(restore_answers);
-    plugins::register_native();
-    let mut status = vec![
-        host.as_ref()
-            .map_or_else(|| "gate: host image not found".to_owned(), patches::gate::open),
-    ];
-    status.extend(answers.iter().map(|answers| match answers {
-        Ok((_, restored)) => restored.clone(),
-        Err(off) => off.clone(),
-    }));
-    status.extend(host.as_ref().map(bridge::patch_builtins).unwrap_or_default());
-    #[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64")))]
-    if plugins::devtools::PLUGIN.enabled() {
-        status.push(host.as_ref().map_or_else(
-            || "devtools: host image not found".to_owned(),
-            plugins::devtools::enable,
-        ));
+#[cfg(test)]
+static TEST_STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+struct Report(Vec<String>);
+
+impl Report {
+    fn push(&mut self, line: String) {
+        #[cfg(test)]
+        println!("install| {line}");
+        #[cfg(test)]
+        println!("at {:?}", TEST_STARTED.get_or_init(Instant::now).elapsed());
+        self.0.push(line);
     }
+
+    fn extend(&mut self, lines: impl IntoIterator<Item = String>) {
+        lines.into_iter().for_each(|line| self.push(line));
+    }
+}
+
+// Every hook that goes into Phoenix's code before it runs, in order. Each answers with its status line.
+fn install_hooks(host: &Option<Image>) -> Vec<String> {
+    let mut status = Report(Vec::new());
     status.push(
         host.as_ref()
             .map_or_else(|| "gateway: host image not found".to_owned(), patches::gateway::install),
@@ -229,7 +231,7 @@ fn on_attach() {
         || "theme_engine: host image not found".to_owned(),
         components::theme_engine::install,
     ));
-    if let Some(host) = &host {
+    if let Some(host) = host {
         #[cfg(windows)]
         status.push(patches::text_gamma::install(host));
         status.push(patches::disable_call_idle::install(host));
@@ -263,6 +265,7 @@ fn on_attach() {
         status.push(patches::no_role_headers::install(host));
         status.push(patches::force_owner_crown::install(host));
         status.push(patches::clickable_roles::install(host));
+        status.push(chat::install_channel_rows(host));
         status.push(crate::plugin_api::member_list_decorators::rows::install(host));
         status.push(patches::alt_krisp_switch::install(host));
         status.push(patches::advanced_permissions::install(host));
@@ -274,7 +277,10 @@ fn on_attach() {
         status.push(crate::plugin_api::speaking::install(host));
         status.push(crate::plugin_api::messages_loaded::install(host));
         status.push(patches::font_loader::install(host));
-        status.extend(patches::native_audio::install(host));
+        // It calls Phoenix's asset loader, which a mapped image cannot run.
+        if !cfg!(test) {
+            status.extend(patches::native_audio::install(host));
+        }
         status.push(patches::message_alerts::install(host));
         status.push(patches::open_channel::install(host));
         status.push(crate::plugin_api::streamer_mode::install(host));
@@ -283,6 +289,34 @@ fn on_attach() {
         status.push(crate::plugin_api::self_video::install(host));
         status.push(patches::anonymise_file_names::install(host));
         status.push(patches::auto_zipper::install(host));
+        status.extend(chat::install(host));
+        status.push(plugin_api::open_profile::install());
+        #[cfg(target_arch = "x86_64")]
+        {
+            status.push(patches::pin_dms::install(host));
+            status.push(patches::muted_servers_activity_badge::install(host));
+            status.push(patches::no_unblock_to_jump::install(host));
+            status.push(patches::no_onboarding_delay::install(host));
+            status.push(patches::no_pending_count::install(host));
+            status.push(patches::custom_idle::install(host));
+            status.push(patches::better_settings::install(host));
+            status.push(patches::permission_free_will::install(host));
+            status.push(plugin_api::server_tooltip::install(host));
+        }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        status.push(patches::no_system_badge::install(host));
+        status.push(patches::picture_urls::install(host));
+        status.push(patches::always_animate::install(host));
+        status.push(patches::spotify::install(host));
+        status.push(patches::loading_quotes::install(host));
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            status.push(patches::embed_scripts::install());
+            status.push(patches::video_window::install());
+            status.push(patches::image_zoom::install(host));
+        }
+        #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+        status.push(patches::attachment_urls::install(host));
     } else {
         status.push("native_plugins: host image not found".to_owned());
     }
@@ -298,6 +332,31 @@ fn on_attach() {
     if let Some(image) = host.as_ref() {
         status.push(crate::plugin_api::server_list::install_rail_fit(image));
     }
+    status.0
+}
+
+fn on_attach() {
+    let attach_started = Instant::now();
+    let host = Image::host();
+    let answers = host.as_ref().map(restore_answers);
+    plugins::register_native();
+    let mut status = vec![
+        host.as_ref()
+            .map_or_else(|| "gate: host image not found".to_owned(), patches::gate::open),
+    ];
+    status.extend(answers.iter().map(|answers| match answers {
+        Ok((_, restored)) => restored.clone(),
+        Err(off) => off.clone(),
+    }));
+    status.extend(host.as_ref().map(bridge::patch_builtins).unwrap_or_default());
+    #[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64")))]
+    if plugins::devtools::PLUGIN.enabled() {
+        status.push(host.as_ref().map_or_else(
+            || "devtools: host image not found".to_owned(),
+            plugins::devtools::enable,
+        ));
+    }
+    status.extend(install_hooks(&host));
     // Install the sidebar before Phoenix can open settings.
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let settings = host.as_ref().map(components::settings::install);
@@ -343,7 +402,7 @@ fn on_attach() {
                 std::env::current_exe().map_or_else(|_| "the host".into(), |p| p.display().to_string())
             ));
             log(&format!(
-                "Equicord {} on {} {}",
+                "Okcord {} on {} {}",
                 env!("CARGO_PKG_VERSION"),
                 std::env::consts::OS,
                 std::env::consts::ARCH
@@ -616,7 +675,7 @@ fn first_loader_in_this_process() -> bool {
         fn GetLastError() -> u32;
     }
     const ERROR_ALREADY_EXISTS: u32 = 183;
-    let name: Vec<u16> = format!("Local\\Equicord-loader-{}\0", std::process::id())
+    let name: Vec<u16> = format!("Local\\Okcord-loader-{}\0", std::process::id())
         .encode_utf16()
         .collect();
     // SAFETY: the name is null-terminated, and the handle is kept open for the life of the process on purpose.
@@ -730,12 +789,12 @@ fn default_home() -> PathBuf {
     #[cfg(windows)]
     {
         let base = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
-        base.join("Equicord")
+        base.join("Okcord")
     }
     #[cfg(unix)]
     {
         if let Some(data) = std::env::var_os("XDG_DATA_HOME") {
-            return PathBuf::from(data).join("equicord");
+            return PathBuf::from(data).join("okcord");
         }
         let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
         home.join(".local/share/equicord")
@@ -805,7 +864,7 @@ fn log_file(home: &Path) -> Option<std::sync::Arc<std::fs::File>> {
     let file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(home.join("equicord.log"));
+        .open(home.join("okcord.log"));
     let Ok(file) = file else {
         return last;
     };
@@ -857,7 +916,7 @@ mod startup_timing_tests {
         let mut timings = StartupTimings::new(Duration::ZERO);
         timings.run(StartupStep::HookSelfTest, || panic!("self test failed"));
         assert!(matches!(timings.steps.as_slice(), [_, (StartupStep::HookSelfTest, _)]));
-        let log = std::fs::read_to_string(home.join("equicord.log")).unwrap_or_default();
+        let log = std::fs::read_to_string(home.join("okcord.log")).unwrap_or_default();
         assert!(log.contains("[loader] startup step `hook::self_test` panicked: self test failed (pid "));
     }
 }
@@ -926,7 +985,7 @@ mod log_tests {
 
     // Other tests may log into the same home meanwhile, so only these lines are compared.
     fn lines(home: &std::path::Path) -> Vec<String> {
-        let text = std::fs::read_to_string(home.join("equicord.log")).unwrap_or_default();
+        let text = std::fs::read_to_string(home.join("okcord.log")).unwrap_or_default();
         text.lines()
             .filter_map(|line| line.strip_prefix("[loader] log test ")?.split(" (pid ").next())
             .map(str::to_owned)
@@ -954,12 +1013,12 @@ mod log_tests {
         let home = Home::new("log-deleted");
         let wait = super::LOG_REOPEN + std::time::Duration::from_millis(200);
         super::log("log test one");
-        std::fs::remove_file(home.join("equicord.log")).unwrap();
+        std::fs::remove_file(home.join("okcord.log")).unwrap();
         std::thread::sleep(wait);
         super::log("log test two");
         assert_eq!(lines(&home), ["two"]);
-        std::fs::rename(home.join("equicord.log"), home.join("moved.log")).unwrap();
-        std::fs::write(home.join("equicord.log"), "").unwrap();
+        std::fs::rename(home.join("okcord.log"), home.join("moved.log")).unwrap();
+        std::fs::write(home.join("okcord.log"), "").unwrap();
         std::thread::sleep(wait);
         super::log("log test three");
         assert_eq!(lines(&home), ["three"]);
@@ -984,5 +1043,50 @@ mod log_tests {
             .collect();
         expected.sort();
         assert_eq!(written, expected);
+    }
+}
+
+// Windows only: the unoptimized locators take minutes on the Linux image.
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+mod install_tests {
+    const VARIABLE: &str = "EQUICORD_TEST_PE";
+    const ALONE: &str = "install_tests::installs_every_hook_into_a_mapped_image";
+
+    // Hooks and natives are set once per process, so the installs run in one of their own.
+    #[test]
+    fn every_hook_installs_into_a_real_image() {
+        if std::env::var_os(VARIABLE).is_none() {
+            return println!("{VARIABLE} is not set, skipping");
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", ALONE, "--nocapture"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        println!("{text}{}", String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success() && text.contains("1 passed"));
+        // A locator can pass its own test and still refuse here, once another hook rewrote code it reads.
+        let refused: Vec<&str> = text.lines().filter(|line| line.contains(" off (")).collect();
+        assert!(refused.is_empty(), "{refused:#?}");
+    }
+
+    #[test]
+    #[ignore = "patches a mapped image, every_hook_installs_into_a_real_image runs it alone"]
+    fn installs_every_hook_into_a_mapped_image() {
+        let (_memory, image) = crate::utils::image::testing::load(VARIABLE).unwrap();
+        // With a home to keep them in, the second run shows a start with saved answers.
+        let answers = std::env::var_os("EQUICORD_HOME").map(|_| super::restore_answers(&image));
+        let host = Some(image);
+        let started = std::time::Instant::now();
+        super::install_hooks(&host);
+        println!("installed in {:?}", started.elapsed());
+        if let Some(Ok((path, restored))) = &answers {
+            println!(
+                "{restored}, saved {:?}",
+                super::save_answers(host.as_ref().unwrap(), path)
+            );
+        }
+        let settings = host.as_ref().map(crate::components::settings::install);
+        println!("install| settings ok {}", matches!(settings, Some(Ok(_))));
     }
 }

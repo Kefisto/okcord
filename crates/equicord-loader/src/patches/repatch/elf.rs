@@ -5,7 +5,7 @@ use std::path::Path;
 use super::Patched;
 use crate::api::local_net::base64_encode;
 
-const NEEDED: &[u8] = b"$ORIGIN/libequicord.so\0";
+const NEEDED: &[u8] = b"$ORIGIN/libokcord.so\0";
 const PT_LOAD: u64 = 1;
 const PT_DYNAMIC: u64 = 2;
 const DT_NULL: u64 = 0;
@@ -177,7 +177,7 @@ pub fn patch(lib: &Path, exe: &Path) -> Result<Patched, String> {
                 format!("could not write {}: {err}", path.display())
             })
     };
-    publish(&dir.join("libequicord.so"), 0o644, &|staged| {
+    publish(&dir.join("libokcord.so"), 0o644, &|staged| {
         std::fs::copy(lib, staged).map(drop)
     })?;
     publish(exe, meta.permissions().mode() & 0o777, &|staged| {
@@ -219,11 +219,11 @@ mod tests {
         let patched = std::fs::read(&exe).unwrap();
         assert_eq!(std::fs::metadata(&exe).unwrap().permissions().mode() & 0o777, 0o750);
         assert_eq!(
-            std::fs::read(dir.join("libequicord.so")).unwrap(),
+            std::fs::read(dir.join("libokcord.so")).unwrap(),
             b"not really a library"
         );
         assert_eq!(
-            std::fs::metadata(dir.join("libequicord.so"))
+            std::fs::metadata(dir.join("libokcord.so"))
                 .unwrap()
                 .permissions()
                 .mode()
@@ -237,8 +237,8 @@ mod tests {
         for region in regions {
             assert_eq!(region.as_object().unwrap().len(), 3);
             let offset = region["off"].as_u64().unwrap() as usize;
-            let len = if region["patched"] == "JE9SSUdJTi9saWJlcXVpY29yZC5zbwA=" {
-                23
+            let len = if region["patched"] == "JE9SSUdJTi9saWJva2NvcmQuc28A" {
+                21
             } else {
                 16
             };
@@ -249,7 +249,7 @@ mod tests {
         assert!(
             regions
                 .iter()
-                .any(|region| region["patched"] == "JE9SSUdJTi9saWJlcXVpY29yZC5zbwA=")
+                .any(|region| region["patched"] == "JE9SSUdJTi9saWJva2NvcmQuc28A")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -264,7 +264,7 @@ mod tests {
 
         assert!(patch(&lib, &exe).is_err());
         assert_eq!(std::fs::read(&exe).unwrap(), text);
-        assert!(!dir.join("libequicord.so").exists());
+        assert!(!dir.join("libokcord.so").exists());
         assert!(!dir.join("equicord-patch.bak").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

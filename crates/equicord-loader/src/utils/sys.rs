@@ -50,6 +50,9 @@ mod imp {
     /// `addr..addr + bytes.len()` must be mapped code.
     #[must_use]
     pub unsafe fn write_code(addr: usize, bytes: &[u8]) -> bool {
+        // Two writers on one page would restore each other's protection too early.
+        static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _writing = WRITING.lock().unwrap_or_else(|err| err.into_inner());
         let mut old = 0u32;
         if VirtualProtect(addr as *const c_void, bytes.len(), PAGE_EXECUTE_READWRITE, &mut old) == 0 {
             return false;

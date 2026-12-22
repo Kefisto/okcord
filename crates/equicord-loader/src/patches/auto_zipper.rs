@@ -230,6 +230,51 @@ extern "C-unwind" fn drop_detour(
     dropped
 }
 
+/// Adds files to the message box of a chat pane the way the file picker does. The pane reads the paths and drops them.
+///
+/// # Safety
+/// `pane` is a leased ChatPane and `cx` its Context, on the main thread.
+pub(crate) unsafe fn add_files(pane: *mut c_void, files: Vec<PathBuf>, cx: *mut c_void) -> bool {
+    let add = ADD.load(Ordering::Acquire);
+    if add == 0 {
+        return false;
+    }
+    let mut raw: Vec<RawPath> = Vec::with_capacity(files.len());
+    for file in &files {
+        let Some(path) = file.to_str() else { return false };
+        // Phoenix frees both buffers, so both come from its allocator.
+        let bytes = crate::components::gpui::allocate(1, path.len());
+        if bytes.is_null() {
+            return false;
+        }
+        // SAFETY: the buffer was just allocated with this size.
+        unsafe { bytes.copy_from_nonoverlapping(path.as_ptr(), path.len()) };
+        raw.push(RawPath {
+            capacity: path.len(),
+            bytes,
+            len: path.len(),
+            #[cfg(windows)]
+            known_utf8: 1,
+        });
+    }
+    if raw.is_empty() {
+        return false;
+    }
+    let list = crate::components::gpui::allocate(align_of::<RawPath>(), size_of_val(&raw[..])).cast::<RawPath>();
+    if list.is_null() {
+        return false;
+    }
+    // SAFETY: the list has room for all paths, and the hooked entry takes the pane, its paths by pointer, no source and
+    // the Context.
+    unsafe {
+        list.copy_from_nonoverlapping(raw.as_ptr(), raw.len());
+        let mut paths = [raw.len(), list as usize, raw.len()];
+        let add: Add = std::mem::transmute(add);
+        add(pane, (&raw mut paths).cast(), std::ptr::null(), 0, cx);
+    }
+    true
+}
+
 fn folder() -> PathBuf {
     crate::home().join("cache").join("zips")
 }
@@ -317,12 +362,27 @@ fn locate(image: &Image) -> Result<Found, String> {
     })
 }
 
+// The pane that takes files must be the one composer.rs knows, whose editor the drop handler focuses.
+fn attaches(image: &Image, found: &Found) -> bool {
+    let (Some(editor), Some((start, end))) = (
+        crate::plugin_api::composer::editor_offset(),
+        image.function_bounds(found.dropped),
+    ) else {
+        return false;
+    };
+    !image.arm64
+        && x86_code(image, start, end)
+            .iter()
+            .any(|ins| ins.memory_displacement64() == editor as u64)
+}
+
 pub fn install(image: &Image) -> String {
     let found = match locate(image) {
         Ok(found) => found,
         Err(err) => return format!("AutoZipper: {err}"),
     };
     let _ = std::fs::remove_dir_all(folder());
+    let attach = attaches(image, &found);
     // SAFETY: each target starts its located function and each detour forwards every argument it takes.
     match unsafe {
         Hook::install_all(&[
@@ -331,7 +391,16 @@ pub fn install(image: &Image) -> String {
             (found.dropped, drop_detour as *const () as usize, &DROP),
         ])
     } {
-        Ok(()) => format!("AutoZipper: hooked file staging at {:#x}", found.stage - image.base),
+        Ok(()) => {
+            if attach {
+                crate::plugins::natives::register("attachFiles", crate::plugin_api::composer::attach_files);
+            }
+            format!(
+                "AutoZipper: hooked file staging at {:#x}, plugins {} attach files",
+                found.stage - image.base,
+                if attach { "can" } else { "cannot" }
+            )
+        }
         Err((_, err)) => format!("AutoZipper: {err}"),
     }
 }

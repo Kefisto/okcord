@@ -8,8 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::locate::functions_referencing;
 #[cfg(any(test, target_arch = "x86_64"))]
 use super::locate::x86_entry;
+use super::open_url::Route;
 use crate::api::settings_model;
-use crate::components::settings::tabs::cloud;
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 
@@ -232,24 +232,19 @@ fn is_media_url(url: &str) -> bool {
     .any(|ext| path.ends_with(ext))
 }
 
-// The cloud's authorization waits for its redirect here.
-pub fn catches_urls() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    let tramp = &OPEN_URL_TRAMP;
-    #[cfg(target_arch = "aarch64")]
-    let tramp = &MAC_OPEN_URL_TRAMP;
-    tramp.load(Ordering::Acquire) != 0
-}
-
-fn should_block_url(url_ptr: *const u8, url_len: usize) -> bool {
+fn route_url(url_ptr: *const u8, url_len: usize) -> Route {
     let url = if !url_ptr.is_null() && url_len > 0 && url_len <= 16_384 {
         std::str::from_utf8(unsafe { std::slice::from_raw_parts(url_ptr, url_len) }).unwrap_or("")
     } else {
         ""
     };
-    if cloud::take_redirect(url) {
-        return true;
+    if blocks_middle_click(url) {
+        return Route::Block;
     }
+    super::open_url::route(url)
+}
+
+fn blocks_middle_click(url: &str) -> bool {
     if !settings_model::get_or("plugins.MiddleClickTweaks.enabled", false) {
         return false;
     }
@@ -286,9 +281,12 @@ fn should_block_url(url_ptr: *const u8, url_len: usize) -> bool {
 
 #[cfg(target_arch = "aarch64")]
 extern "C" fn mac_open_url_detour(platform: *const c_void, url_ptr: *const u8, url_len: usize) {
-    if should_block_url(url_ptr, url_len) {
-        return;
-    }
+    let route = route_url(url_ptr, url_len);
+    let (url_ptr, url_len) = match &route {
+        Route::Block => return,
+        Route::Open => (url_ptr, url_len),
+        Route::Replace(url) => (url.as_ptr(), url.len()),
+    };
     let orig = MAC_OPEN_URL_TRAMP.load(Ordering::Acquire);
     let f: extern "C" fn(*const c_void, *const u8, usize) = unsafe { std::mem::transmute(orig) };
     f(platform, url_ptr, url_len);
@@ -296,9 +294,12 @@ extern "C" fn mac_open_url_detour(platform: *const c_void, url_ptr: *const u8, u
 
 #[cfg(target_arch = "aarch64")]
 extern "C" fn platform_open_url_detour(this: *const c_void, url_ptr: *const u8, url_len: usize) -> *mut c_void {
-    if should_block_url(url_ptr, url_len) {
-        return std::ptr::null_mut();
-    }
+    let route = route_url(url_ptr, url_len);
+    let (url_ptr, url_len) = match &route {
+        Route::Block => return std::ptr::null_mut(),
+        Route::Open => (url_ptr, url_len),
+        Route::Replace(url) => (url.as_ptr(), url.len()),
+    };
     let orig = PLATFORM_OPEN_URL_TRAMP.load(Ordering::Acquire);
     let f: extern "C" fn(*const c_void, *const u8, usize) -> *mut c_void = unsafe { std::mem::transmute(orig) };
     f(this, url_ptr, url_len)
@@ -422,6 +423,7 @@ extern "Rust" fn dispatch_event_detour<const KEYBOARD_ONLY: bool>(
 ) -> (bool, bool) {
     // SAFETY: set before the entry is patched.
     let original: DispatchEvent = unsafe { std::mem::transmute(DISPATCH_EVENT_TRAMP.load(Ordering::Acquire)) };
+    crate::plugin_api::open_profile::run_pending(window, cx);
     // SAFETY: the validated dispatch entry receives a PlatformInput with its discriminant at zero.
     let kind = unsafe { event.cast::<u32>().read() };
     if matches!(kind, MOUSE_DOWN | MOUSE_UP | MOUSE_MOVE) {
@@ -566,6 +568,10 @@ extern "Rust" fn dispatch_event_detour<const KEYBOARD_ONLY: bool>(
         };
         crate::api::gateway::emit("equicord:wheel", &data.to_string());
     }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if kind == SCROLL_WHEEL && super::image_zoom::shown() {
+        return (false, true);
+    }
     #[cfg(target_arch = "x86_64")]
     // SAFETY: event is the PlatformInput being dispatched. Its kind is a u32 at 0, and a
     // mouse_down or mouse_up keeps its button at BUTTON.
@@ -581,6 +587,10 @@ extern "Rust" fn dispatch_event_detour<const KEYBOARD_ONLY: bool>(
         // SAFETY: a mouse_down or mouse_up keeps its button at BUTTON.
         let button = usize::from(unsafe { event.add(BUTTON).read() }.min(4));
         let bit = [8, 16, 1, 2, 4][button];
+        #[cfg(windows)]
+        if button == 2 {
+            super::image_zoom::button(kind == MOUSE_DOWN);
+        }
         if kind == MOUSE_DOWN {
             HELD_BUTTONS.fetch_or(bit, Ordering::AcqRel);
         } else {
@@ -627,23 +637,44 @@ extern "Rust" fn dispatch_event_detour<const KEYBOARD_ONLY: bool>(
 }
 
 #[cfg(target_arch = "x86_64")]
-extern "C-unwind" fn open_target_detour(target: *const usize) -> usize {
+extern "C-unwind" fn open_target_detour(target: *mut usize) -> usize {
     // SAFETY: target is the String open_target opens: capacity, pointer, length.
     let (url_ptr, url_len) = unsafe { (target.add(1).read() as *const u8, target.add(2).read()) };
-    if should_block_url(url_ptr, url_len) {
-        return 0;
+    match route_url(url_ptr, url_len) {
+        Route::Block => return 0,
+        Route::Open => {}
+        Route::Replace(url) => {
+            let memory = crate::components::gpui::allocate(1, url.len());
+            if !memory.is_null() {
+                // SAFETY: target owns its String and frees it when it is done, so the new text comes from the
+                // allocator it frees with and the old one goes now.
+                unsafe {
+                    let capacity = target.read();
+                    std::ptr::copy_nonoverlapping(url.as_ptr(), memory, url.len());
+                    target
+                        .cast::<[usize; 3]>()
+                        .write([url.len(), memory as usize, url.len()]);
+                    if capacity != 0 {
+                        super::no_mosaic::deallocate(url_ptr.cast_mut(), capacity, 1);
+                    }
+                }
+            }
+        }
     }
     // SAFETY: set before the entry is patched.
-    let original: extern "C-unwind" fn(*const usize) -> usize =
+    let original: extern "C-unwind" fn(*mut usize) -> usize =
         unsafe { std::mem::transmute(OPEN_URL_TRAMP.load(Ordering::Acquire)) };
     original(target)
 }
 
 #[cfg(target_arch = "x86_64")]
 extern "C-unwind" fn open_url_detour(platform: *const c_void, url_ptr: *const u8, url_len: usize) {
-    if should_block_url(url_ptr, url_len) {
-        return;
-    }
+    let route = route_url(url_ptr, url_len);
+    let (url_ptr, url_len) = match &route {
+        Route::Block => return,
+        Route::Open => (url_ptr, url_len),
+        Route::Replace(url) => (url.as_ptr(), url.len()),
+    };
     // SAFETY: set before the entry is patched.
     let original: extern "C-unwind" fn(*const c_void, *const u8, usize) =
         unsafe { std::mem::transmute(OPEN_URL_TRAMP.load(Ordering::Acquire)) };

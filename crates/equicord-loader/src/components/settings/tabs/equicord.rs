@@ -112,7 +112,7 @@ fn dismiss_top_notice(_: &'static str) {
 
 fn send_test_toast(_: &'static str) {
     notifications::show_rich(&serde_json::json!({
-        "title": "Equicord",
+        "title": "Okcord",
         "body": "Live Mana Toast notifications are working!",
         "noPersist": false,
     }));
@@ -209,7 +209,7 @@ fn notification_log_modal(g: &Gpui, _: &str) -> Div {
     let yesterday = local_time(now.saturating_sub(86400));
     let mut log = g.stack(8.0);
     for entry in list {
-        let title = entry["title"].as_str().unwrap_or("Equicord").to_uppercase();
+        let title = entry["title"].as_str().unwrap_or("Okcord").to_uppercase();
         let mut text = g.style(g.stack(4.0), |style| {
             style.flex_grow(1.0);
             style.flex_shrink(1.0);
@@ -415,7 +415,7 @@ const STYLE_CHOICES: [Choice; 3] = [
         icon: None,
     },
     Choice {
-        label: "Always use Equicord notifications",
+        label: "Always use Okcord notifications",
         value: "never",
         icon: None,
     },
@@ -534,7 +534,7 @@ pub fn render(g: &Gpui) -> Div {
         client,
         text(
             "Client Settings",
-            "Configure how Equicord behaves and integrates with Discord. These settings affect the Discord client's appearance and behavior.",
+            "Configure how Okcord behaves and integrates with Discord. These settings affect the Discord client's appearance and behavior.",
         ),
     );
     let settings_hint = g.rich_text(
@@ -660,7 +660,7 @@ pub fn render(g: &Gpui) -> Div {
         notif,
         text(
             "Notification Settings",
-            "Configure how Equicord displays and logs notifications.",
+            "Configure how Okcord displays and logs notifications.",
         ),
     );
     let notif = g.child(notif, notification_settings(g));

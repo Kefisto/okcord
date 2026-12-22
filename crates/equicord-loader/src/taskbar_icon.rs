@@ -108,11 +108,11 @@ impl ShellIdentity {
             command,
             label: std::fs::read_to_string(exe.with_file_name(BRANDING_NAME))
                 .as_deref()
-                .unwrap_or("Equicord")
+                .unwrap_or("Okcord")
                 .encode_utf16()
                 .chain([0])
                 .collect(),
-            app_id: "Equicord.Phoenix".encode_utf16().chain([0]).collect(),
+            app_id: "Okcord.Phoenix".encode_utf16().chain([0]).collect(),
         })
     }
 
@@ -148,7 +148,7 @@ impl ShellIdentity {
 }
 
 #[repr(C)]
-struct Message {
+pub(crate) struct Message {
     window: Handle,
     message: u32,
     wparam: usize,

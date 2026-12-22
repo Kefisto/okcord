@@ -432,7 +432,7 @@ impl PhoenixMirror {
     }
 
     fn log_contents(&self) -> String {
-        std::fs::read_to_string(self.home.join("equicord.log")).unwrap_or_default()
+        std::fs::read_to_string(self.home.join("okcord.log")).unwrap_or_default()
     }
 }
 
@@ -681,7 +681,8 @@ fn phoenix_mirror_all_55_plugins_coexist_in_full_discord_session() {
         "MESSAGE_CREATE",
         json!({ "id": "dm_2", "channel_id": "5001", "author": { "id": "200", "username": "Alice" }, "content": "ping 2", "flags": 0 }),
     );
-    assert_eq!(dm2.data()["flags"], 4096);
+    // Only its sound is dropped, the message and its notification stay.
+    assert_eq!(dm2.data()["flags"], 0);
     mirror.ack_message("5001", "dm_2");
     let dm3 = mirror.dispatch(
         "MESSAGE_CREATE",
@@ -777,7 +778,8 @@ fn phoenix_mirror_all_55_plugins_coexist_in_full_discord_session() {
             .filter(|r| r["method"] == "PATCH" && r["path"] == "/users/@me/settings-proto/1")
             .filter_map(|r| r["body"]["settings"].as_str().map(str::to_owned))
             .collect();
-        assert_eq!(status_patches, ["WgcKBQoDZG5k", "WgoKCAoGb25saW5l"]);
+        // The first turns on developer mode, which BetterRoleContext needs.
+        assert_eq!(status_patches, ["agIQAQ==", "WgcKBQoDZG5k", "WgoKCAoGb25saW5l"]);
     }
 
     // 9. Verify the shared Rust `api::state` store stayed hydrated across the full 115-plugin session:

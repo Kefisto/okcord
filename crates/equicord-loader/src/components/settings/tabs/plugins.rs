@@ -2166,7 +2166,7 @@ pub(crate) fn modal(g: &Gpui, name: &str) -> Div {
     } else if plugin.vencord {
         badges = g.child(badges, chip(g, "Vencord"));
     } else {
-        badges = g.child(badges, chip(g, "Equicord"));
+        badges = g.child(badges, chip(g, "Okcord"));
     }
     if plugin.required {
         badges = g.child(badges, chip(g, "Required"));
@@ -2259,7 +2259,7 @@ pub(crate) fn modal(g: &Gpui, name: &str) -> Div {
             &[
                 ("View Source on GitHub", source_url),
                 (" • ", None),
-                ("Equicord Repository", Some(REPO_URL)),
+                ("Okcord Repository", Some(REPO_URL)),
             ],
             12.0,
             LINK,

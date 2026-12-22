@@ -1192,7 +1192,7 @@ fn directory_detail(g: &Gpui, arg: &str) -> Option<Div> {
                 )
             } else {
                 (
-                    "This user is an Equicord translator!",
+                    "This user is an Okcord translator!",
                     "Awarded to contributors who expand Equicord's language support by translating content for the community.",
                 )
             };
@@ -1404,7 +1404,7 @@ mod tests {
             "iconSrc": "https://test/a.png",
             "description": "A duck",
             "name": "Duck",
-            "infoLabel": "Equicord",
+            "infoLabel": "Okcord",
             "obtainedAt": "2025-12-03T10:00:00Z",
             "rarity": 5,
         });
@@ -1433,7 +1433,7 @@ mod tests {
             SharedString::bytes_at(items.as_ptr().cast::<u8>().add(field), 64).map(|bytes| bytes.to_vec())
         };
         assert_eq!(text(TOOLTIP_TITLE), Ok(b"Duck".to_vec()));
-        assert_eq!(text(TOOLTIP_HEADER), Ok(b"Equicord".to_vec()));
+        assert_eq!(text(TOOLTIP_HEADER), Ok(b"Okcord".to_vec()));
         assert_eq!(text(TOOLTIP_INFO), Ok(b"Unlocked on Dec 3, 2025".to_vec()));
     }
 

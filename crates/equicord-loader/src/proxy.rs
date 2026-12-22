@@ -128,7 +128,7 @@ mod tests {
 
     #[test]
     fn a_forward_to_a_missing_export_fails_instead_of_calling_it() {
-        assert!(real(b"EquicordTestNoSuchExport\0").is_null());
+        assert!(real(b"OkcordTestNoSuchExport\0").is_null());
         assert_eq!(EquicordTestNoSuchExport(7), 0);
     }
 }

@@ -106,6 +106,36 @@ fn speak(args: &Value) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
+/// Whether an address is one that plugins may hand to the system.
+pub fn opens(url: &str) -> bool {
+    let allowed = |scheme: &str| {
+        matches!(
+            scheme.to_ascii_lowercase().as_str(),
+            "http"
+                | "https"
+                | "discord"
+                | "steam"
+                | "tidal"
+                | "mpv-handler"
+                | "spotify"
+                | "mailto"
+                | "com.epicgames.launcher"
+                | "itunes"
+                | "vrcx"
+                | "tg"
+        )
+    };
+    if url.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) {
+        return false;
+    }
+    if let Some((scheme, rest)) = url.split_once("://") {
+        return !rest.is_empty() && allowed(scheme);
+    }
+    url.split_once(':').is_some_and(|(scheme, rest)| {
+        !rest.is_empty() && (scheme.eq_ignore_ascii_case("mailto") || scheme.eq_ignore_ascii_case("spotify"))
+    })
+}
+
 fn open_external(args: &Value) -> Result<Value, String> {
     let url = args[0]
         .as_str()
@@ -115,34 +145,7 @@ fn open_external(args: &Value) -> Result<Value, String> {
     if url.is_empty() || url.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) {
         return Err("openExternal URL contains invalid characters".to_owned());
     }
-    let valid_scheme = if let Some((scheme, rest)) = url.split_once("://") {
-        !scheme.is_empty()
-            && scheme.as_bytes()[0].is_ascii_alphabetic()
-            && !rest.is_empty()
-            && matches!(
-                scheme.to_ascii_lowercase().as_str(),
-                "http"
-                    | "https"
-                    | "discord"
-                    | "steam"
-                    | "tidal"
-                    | "mpv-handler"
-                    | "spotify"
-                    | "mailto"
-                    | "com.epicgames.launcher"
-                    | "itunes"
-                    | "vrcx"
-                    | "tg"
-            )
-    } else if let Some((scheme, rest)) = url.split_once(':') {
-        !scheme.is_empty()
-            && scheme.as_bytes()[0].is_ascii_alphabetic()
-            && !rest.is_empty()
-            && scheme.eq_ignore_ascii_case("mailto")
-    } else {
-        false
-    };
-    if !valid_scheme {
+    if !opens(&url) {
         return Err("openExternal requires a URL with an allowed scheme".to_owned());
     }
     // Keep discord:// deep links inside the running Phoenix .app bundle instead of
@@ -169,6 +172,7 @@ fn open_external(args: &Value) -> Result<Value, String> {
         });
         return Ok(Value::Null);
     }
+    crate::patches::open_url::expect_own(&url);
     // SAFETY: app tasks run on the main thread with the live App.
     crate::plugin_api::notifications::run_on_app(move |app| unsafe {
         crate::components::gpui::platform::open_url(app, &url);
@@ -229,6 +233,25 @@ pub(crate) fn list_plugin_settings(_args: &Value) -> Result<Value, String> {
     Ok(Value::Object(catalog))
 }
 
+/// Phoenix's version, from the phoenix-<version> folder it runs from, and its release channel, from the packaging file
+/// next to it.
+fn client_build() -> (Option<String>, Option<String>) {
+    let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
+    else {
+        return (None, None);
+    };
+    let version = dir
+        .file_name()
+        .and_then(|name| name.to_str()?.strip_prefix("phoenix-").map(str::to_owned));
+    let channel = std::fs::read_to_string(dir.join("discord-packaging.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|packaging| packaging["channel"].as_str().map(str::to_owned));
+    (version, channel)
+}
+
 pub(crate) fn get_debug_info(_args: &Value) -> Result<Value, String> {
     let all = crate::plugins::all();
     let enabled: Vec<&str> = all.iter().filter(|p| p.enabled()).map(|p| p.name).collect();
@@ -249,7 +272,7 @@ pub(crate) fn get_debug_info(_args: &Value) -> Result<Value, String> {
     let style_count = crate::api::styles::list_styles().as_array().map_or(0, Vec::len);
     let command_count = crate::plugin_api::commands::list().as_array().map_or(0, Vec::len);
     let summary = format!(
-        "**Equicord {version}** (`{git_hash}`) on `{os}/{arch}` ({exe})\n\
+        "**Okcord {version}** (`{git_hash}`) on `{os}/{arch}` ({exe})\n\
          Plugins: {}/{} enabled ({} userplugin(s))\n\
          Active registrations: {} command(s), {} badge(s), {} style(s), {} notice(s)",
         enabled.len(),
@@ -260,9 +283,15 @@ pub(crate) fn get_debug_info(_args: &Value) -> Result<Value, String> {
         style_count,
         notice_count,
     );
+    let (client_version, release_channel) = client_build();
     Ok(serde_json::json!({
         "equicordVersion": version,
         "gitHash": git_hash,
+        "buildTimestamp": env!("EQUICORD_GIT_TIME").parse::<u64>().ok().map(|seconds| seconds * 1000),
+        "devBuild": cfg!(feature = "dev"),
+        "outdated": crate::components::settings::tabs::updater::is_outdated(),
+        "clientVersion": client_version,
+        "releaseChannel": release_channel,
         "os": os,
         "arch": arch,
         "exe": exe,
@@ -544,8 +573,15 @@ fn set_external_music_state(args: &Value) -> Result<Value, String> {
     Ok(Value::Bool(true))
 }
 
+fn set_spotify_player(args: &Value) -> Result<Value, String> {
+    crate::plugin_api::user_area::set_spotify_player(&args[0]);
+    Ok(Value::Bool(true))
+}
+
 pub fn register_os() {
     register("speak", speak);
+    #[cfg(windows)]
+    register("narratorVoices", super::voices::installed);
     register("openExternal", open_external);
     register("spawnMpv", spawn_mpv);
     register("downloadToDownloads", download_to_downloads);
@@ -560,6 +596,8 @@ pub fn register_os() {
     register("setLocalActivity", crate::plugin_api::local_activity::set);
     register("setMusicLyrics", set_music_lyrics);
     register("setExternalMusicState", set_external_music_state);
+    register("setSpotifyPlayer", set_spotify_player);
+    register("voiceRecorder", crate::plugin_api::voice_recorder::call);
     #[cfg(any(windows, target_os = "macos"))]
     register("toggleDevTools", toggle_devtools);
 }

@@ -51,7 +51,10 @@ extern "C-unwind" fn screenshare_quality_detour(
     a4: usize,
     a5: usize,
 ) -> u8 {
-    if settings_model::get_or("plugins.LimitlessScreenshare.enabled", false) {
+    if settings_model::get_or("plugins.LimitlessScreenshare.enabled", false)
+        || settings_model::get_or("plugins.FakeNitro.enabled", false)
+            && settings_model::get_or("plugins.FakeNitro.enableStreamQualityBypass", true)
+    {
         return 1;
     }
     let orig = SCREENSHARE_TRAMP.load(Ordering::Acquire);

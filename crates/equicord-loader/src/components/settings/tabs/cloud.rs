@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -12,7 +12,6 @@ use crate::api::settings_model::{self, CLOUD_KEYS, CORE_KEYS, Literal, TOGGLES};
 use crate::api::{datastore, gateway, local_net, styles};
 use crate::components::artwork;
 use crate::components::gpui::{Ask, Choice, Div, Gpui, SharedString};
-use crate::patches::middle_click_tweaks;
 use crate::plugin_api::notifications::{self, card::Click};
 use crate::plugin_api::settings;
 use crate::{home, log, plugins};
@@ -101,9 +100,8 @@ type Waiter = Box<dyn FnOnce(bool) + Send>;
 static WAITER: Mutex<Option<Waiter>> = Mutex::new(None);
 type Job = (fn(), bool, Waiter);
 static QUEUE: Mutex<VecDeque<Job>> = Mutex::new(VecDeque::new());
-// The authorization Phoenix's authorize page is open for, then with the redirect it opened.
-static AWAITED: Mutex<Option<Grant>> = Mutex::new(None);
-static REDIRECTED: Mutex<Option<(Grant, String)>> = Mutex::new(None);
+// The authorization the page asks about until you allow or decline it.
+static PENDING: Mutex<Option<Grant>> = Mutex::new(None);
 static APPLIED: AtomicBool = AtomicBool::new(false);
 static QUIET: AtomicBool = AtomicBool::new(false);
 static USER: Mutex<Option<String>> = Mutex::new(None);
@@ -617,36 +615,15 @@ fn authorize_for(setup: usize, id: String) {
             settings_model::set(AUTHENTICATED, false);
             return report("Authorization redirect did not match the configured cloud backend.".to_owned());
         }
-        if !middle_click_tweaks::catches_urls() {
-            return report("Setup failed, the authorization redirect cannot be caught on this build.".to_owned());
-        }
-        let link = format!(
-            "discord://-/oauth2/authorize?client_id={}&response_type=code&redirect_uri={}&scope=identify",
-            escape(client),
-            escape(redirect)
-        );
         let grant = Grant {
             setup,
             base,
             id,
+            client: client.to_owned(),
             redirect: redirect.to_owned(),
-            since: Instant::now(),
         };
-        *AWAITED.lock().unwrap_or_else(|err| err.into_inner()) = Some(grant);
-        // A second Phoenix hands the link to this one, which opens its own authorize page.
-        std::thread::spawn(move || {
-            let handed = std::env::current_exe().and_then(|exe| {
-                std::process::Command::new(exe)
-                    .env_remove("LD_PRELOAD")
-                    .env_remove("DYLD_INSERT_LIBRARIES")
-                    .args(["--url", "--", &link])
-                    .status()
-            });
-            if let Err(err) = handed {
-                notifications::show(format!("Setup failed: {err}"));
-            }
-        });
-        finish();
+        *PENDING.lock().unwrap_or_else(|err| err.into_inner()) = Some(grant);
+        report("Allow access on the Cloud page to finish connecting.".to_owned());
     };
     rest::public_get(json!({"method":"GET","path":url}), done);
 }
@@ -655,41 +632,58 @@ struct Grant {
     setup: usize,
     base: String,
     id: String,
+    client: String,
     redirect: String,
-    since: Instant,
 }
 
-// True for the redirect the authorize page opens, which then stays out of the browser.
-pub fn take_redirect(url: &str) -> bool {
-    let mut awaited = AWAITED.lock().unwrap_or_else(|err| err.into_inner());
-    let Some(grant) = awaited.take_if(|grant| {
-        grant.since.elapsed() < Duration::from_secs(600)
-            && url
-                .strip_prefix(&grant.redirect)
-                .is_some_and(|query| query.starts_with('?'))
-    }) else {
-        return false;
-    };
-    drop(awaited);
-    *REDIRECTED.lock().unwrap_or_else(|err| err.into_inner()) = Some((grant, url.to_owned()));
-    submit(redeem, false, Box::new(|_| {}));
-    true
+fn decline() {
+    *PENDING.lock().unwrap_or_else(|err| err.into_inner()) = None;
+    settle("Authorization was cancelled.".to_owned());
 }
 
-fn redeem() {
+// Discord's own authorize page would open the redirect in the browser, where the secret in its answer is lost to us.
+// So the click that allows it is sent to Discord from here, and the redirect is only read.
+fn allow() {
     if !begin() {
         return;
     }
-    let Some((grant, location)) = REDIRECTED.lock().unwrap_or_else(|err| err.into_inner()).take() else {
+    let Some(grant) = PENDING.lock().unwrap_or_else(|err| err.into_inner()).take() else {
         return finish();
     };
-    let Grant { setup, base, id, .. } = grant;
-    if SETUP.load(Ordering::Acquire) != setup {
+    if SETUP.load(Ordering::Acquire) != grant.setup {
         return finish();
     }
-    if !location.contains("code=") {
-        return settle("Authorization was cancelled.".to_owned());
-    }
+    let request = json!({
+        "method": "POST",
+        "path": format!(
+            "/oauth2/authorize?client_id={}&response_type=code&redirect_uri={}&scope=identify",
+            escape(&grant.client),
+            escape(&grant.redirect)
+        ),
+        "body": { "permissions": "0", "authorize": true, "integration_type": 0 },
+    });
+    rest::send(&request.to_string(), move |result| {
+        let location = match result {
+            Ok(response) if response.status == 200 => json(&response)["location"].as_str().map(str::to_owned),
+            Ok(response) => return report(format!("Setup failed, Discord returned status {}.", response.status)),
+            Err(err) => return report(format!("Setup failed: {err}")),
+        };
+        match location {
+            Some(location) if leads_back(&location, &grant.redirect) => redeem(grant, location),
+            _ => report("Setup failed, Discord did not authorize the cloud.".to_owned()),
+        }
+    });
+}
+
+fn leads_back(location: &str, redirect: &str) -> bool {
+    location
+        .strip_prefix(redirect)
+        .and_then(|rest| rest.strip_prefix('?'))
+        .is_some_and(|query| query.split('&').any(|pair| pair.starts_with("code=")))
+}
+
+fn redeem(grant: Grant, location: String) {
+    let Grant { setup, base, id, .. } = grant;
     let request = json!({ "method": "GET", "path": location, "headers": { "Accept": "application/json" } });
     rest::external(&request, move |result| {
         let data = result.map(|response| json(&response)).unwrap_or_default();
@@ -1331,6 +1325,29 @@ pub fn render(g: &Gpui) -> Div {
         ),
     );
 
+    let asked = {
+        let pending = PENDING.lock().unwrap_or_else(|err| err.into_inner());
+        pending
+            .as_ref()
+            .filter(|grant| grant.setup == SETUP.load(Ordering::Acquire))
+            .map(|grant| grant.base.clone())
+    };
+    if let Some(base) = asked {
+        let text = format!(
+            "{base} wants to know who you are on Discord. It gets your user ID, username, avatar and banner, and nothing else."
+        );
+        page = g.child(
+            page,
+            g.notice("icons/CircleInformation.svg", BLUE, g.text(&text, 14.0, 0.0, MUTED)),
+        );
+        let row = g.style(g.flex(g.div()), |style| style.px::<2>(style.layout.gap, 8.0));
+        let row = g.button_with(row, "Allow Access", PRIMARY, MEDIUM, false, None, busy, allow);
+        page = g.child(
+            page,
+            g.button_with(row, "Decline", SECONDARY, MEDIUM, false, None, busy, decline),
+        );
+    }
+
     page = section(
         page,
         "Cloud Backend",
@@ -1398,7 +1415,7 @@ pub fn render(g: &Gpui) -> Div {
     page = section(
         page,
         "Settings Sync",
-        "Synchronize your Equicord settings to the cloud. This makes it easy to keep your configuration consistent across multiple devices without manual import/export.",
+        "Synchronize your Okcord settings to the cloud. This makes it easy to keep your configuration consistent across multiple devices without manual import/export.",
     );
     page = g.child(
         page,
@@ -1539,42 +1556,60 @@ mod tests {
     use serde_json::{Value, json};
 
     #[test]
-    fn the_awaited_redirect_is_redeemed_and_nothing_else_is_taken() {
+    fn allowing_access_stays_in_discord_and_saves_the_secret() {
         let _home = crate::api::settings_model::tests::Home::new("redirect");
-        crate::api::rest::set_test_mock(Some(|_: &Value| {
-            Ok(crate::api::rest::Response {
-                status: 200,
-                text: r#"{"secret":"made-up-secret"}"#.to_owned(),
-                bytes: Vec::new(),
-                headers: Default::default(),
-            })
-        }));
-        let redirect = "https://cloud.equicord.org/v1/oauth/callback";
-        let awaited = || super::Grant {
-            setup: super::SETUP.load(std::sync::atomic::Ordering::Acquire),
-            base: "https://cloud.equicord.org".to_owned(),
-            id: "1".to_owned(),
-            redirect: redirect.to_owned(),
-            since: std::time::Instant::now(),
+        const BASE: &str = "https://cloud.example.org";
+        static ASKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let redirect = format!("{BASE}/v1/oauth/callback");
+        let pending = || {
+            *super::PENDING.lock().unwrap() = Some(super::Grant {
+                setup: super::SETUP.load(std::sync::atomic::Ordering::Acquire),
+                base: BASE.to_owned(),
+                id: "1".to_owned(),
+                client: "2".to_owned(),
+                redirect: redirect.clone(),
+            });
         };
-        let secret = || super::state()["secrets"]["https://cloud.equicord.org:1"].clone();
+        let secret = || super::state()["secrets"][format!("{BASE}:1")].clone();
+        let answers = |location: String| {
+            crate::api::rest::set_test_mock(Some(move |request: &Value| {
+                let path = request["path"].as_str().unwrap().to_owned();
+                let text = match path.starts_with("/oauth2/authorize?client_id=2&") {
+                    true => json!({ "location": location }),
+                    false => json!({ "secret": "made-up-secret" }),
+                };
+                ASKED.lock().unwrap().push(path);
+                Ok(crate::api::rest::Response {
+                    status: 200,
+                    text: text.to_string(),
+                    bytes: Vec::new(),
+                    headers: Default::default(),
+                })
+            }));
+        };
 
-        *super::AWAITED.lock().unwrap() = Some(awaited());
-        for other in [
-            redirect.to_owned(),
+        for elsewhere in [
+            format!("{redirect}?error=access_denied"),
             format!("{redirect}s?code=1"),
             "https://example.com/v1/oauth/callback?code=1".to_owned(),
         ] {
-            assert!(!super::take_redirect(&other), "{other}");
+            answers(elsewhere);
+            pending();
+            super::allow();
+            assert_eq!(secret(), Value::Null);
         }
-        assert!(super::take_redirect(&format!("{redirect}?error=access_denied")));
-        assert!(!super::take_redirect(&format!("{redirect}?code=1")));
-        assert_eq!(secret(), Value::Null);
+        assert_eq!(ASKED.lock().unwrap().len(), 3, "only Discord was asked");
 
-        *super::AWAITED.lock().unwrap() = Some(awaited());
-        assert!(super::take_redirect(&format!("{redirect}?code=1")));
+        answers(format!("{redirect}?code=1"));
+        pending();
+        super::decline();
+        super::allow();
+        assert_eq!(secret(), Value::Null);
+        pending();
+        super::allow();
         crate::api::rest::clear_test_mock();
         assert_eq!(secret(), "made-up-secret");
+        assert_eq!(ASKED.lock().unwrap().last().unwrap(), &format!("{redirect}?code=1"));
     }
 
     #[test]

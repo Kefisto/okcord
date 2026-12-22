@@ -115,7 +115,7 @@ fn repatch(root: &Path, running: &Path, record: &Path, lib: &Path) -> Result<Opt
             ] {
                 if running.join(name).is_file() {
                     std::fs::copy(running.join(name), dir.join(name))
-                        .map_err(|err| format!("could not keep Equicord branding in {}: {err}", dir.display()))?;
+                        .map_err(|err| format!("could not keep Okcord branding in {}: {err}", dir.display()))?;
                 }
             }
             Some(format!("repatch: patched {}", exe.display()))

@@ -5,6 +5,7 @@ use ab_glyph::{Font, FontVec, ScaleFont, point};
 #[cfg(feature = "quickjs")]
 use image::Delay;
 use image::codecs::gif::{GifDecoder, GifEncoder, Repeat};
+use image::codecs::png::PngDecoder;
 use image::{
     AnimationDecoder, DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, Limits, Pixel, Rgba, RgbaImage,
     imageops,
@@ -220,20 +221,32 @@ impl Job {
                 limits.max_image_height = Some(4096);
                 limits.max_alloc = Some(64 << 20);
                 let mut reader = ImageReader::new(Cursor::new(&data)).with_guessed_format()?;
-                if reader.format() == Some(ImageFormat::Gif) {
-                    let mut decoder = GifDecoder::new(Cursor::new(data))?;
-                    decoder.set_limits(limits)?;
-                    let (w, h) = decoder.dimensions();
+                let animated = match reader.format() {
+                    Some(ImageFormat::Gif) => {
+                        let mut decoder = GifDecoder::new(Cursor::new(&data))?;
+                        decoder.set_limits(limits.clone())?;
+                        Some((decoder.dimensions(), decoder.into_frames()))
+                    }
+                    Some(ImageFormat::Png) => {
+                        let decoder = PngDecoder::with_limits(Cursor::new(&data), limits.clone())?;
+                        match decoder.is_apng()? {
+                            true => Some((decoder.dimensions(), decoder.apng()?.into_frames())),
+                            false => None,
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(((w, h), decoded)) = animated {
                     let max = FRAMES.min(PIXELS / size(w, h)?);
                     let mut frames = Vec::new();
-                    for frame in decoder.into_frames() {
+                    for frame in decoded {
                         if frames.len() == max {
-                            return Err("GIF exceeds the frame or pixel limit.".into());
+                            return Err("The animation exceeds the frame or pixel limit.".into());
                         }
                         frames.push(frame?);
                     }
                     if frames.is_empty() {
-                        return Err("GIF has no frames.".into());
+                        return Err("The animation has no frames.".into());
                     }
                     return Ok(Output::Frames(frames));
                 }

@@ -16,20 +16,28 @@ impl Drop for Mix {
 impl Mix {
     pub(super) fn open(audio: &str) -> Result<(super::os::Player, Option<Self>), String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let Some(spec) = audio.strip_prefix("pcm:") else {
+        // Data URIs can hold what the user just recorded, so they do not go to the cache either.
+        let bytes = if let Some(spec) = audio.strip_prefix("pcm:") {
+            render(&serde_json::from_str(spec).map_err(|err| err.to_string())?)?
+        } else if super::kind(audio) == "data-uri" {
+            super::data_uri(audio)?
+        } else {
             return super::os::Player::open(&super::fetch(audio)?).map(|player| (player, None));
         };
-        let wav = render(&serde_json::from_str(spec).map_err(|err| err.to_string())?)?;
+        if bytes.is_empty() {
+            return Err("the audio is empty".to_owned());
+        }
         let folder = crate::home().join("cache/audio");
         std::fs::create_dir_all(&folder).map_err(|err| err.to_string())?;
         let path = folder.join(format!(
-            "mix-{}-{}.wav",
+            "mix-{}-{}.{}",
             std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
+            NEXT.fetch_add(1, Ordering::Relaxed),
+            super::extension(&bytes)
         ));
         let mut file = std::fs::File::create_new(&path).map_err(|err| err.to_string())?;
         let mix = Self(path);
-        file.write_all(&wav).map_err(|err| err.to_string())?;
+        file.write_all(&bytes).map_err(|err| err.to_string())?;
         drop(file);
         super::os::Player::open(&mix.0).map(|player| (player, Some(mix)))
     }

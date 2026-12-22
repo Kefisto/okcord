@@ -56,6 +56,15 @@ fn main() {
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
         .unwrap_or_default();
     println!("cargo:rustc-env=EQUICORD_GIT_HASH={hash}");
+    let committed = std::process::Command::new("git")
+        .args(["log", "-1", "--format=%ct"])
+        .current_dir(&root)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .unwrap_or_default();
+    println!("cargo:rustc-env=EQUICORD_GIT_TIME={committed}");
     println!(
         "cargo:rustc-env=EQUICORD_SOURCE_DIR={}",
         Path::new(&root).ancestors().nth(2).unwrap().display()

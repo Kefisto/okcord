@@ -22,6 +22,8 @@ declare namespace Equicord {
             gifs: Record<string, { format: number; src: string; width: number; height: number; order: number; }>;
             hideTooltip: boolean;
         };
+        /** Ids of custom emoji, and the names of the others. */
+        favoriteEmojis: string[];
     };
 
     interface Manifest {
@@ -352,11 +354,21 @@ declare namespace Equicord {
          * "equicord:speaking" is sent with { userId: string, speakingFlags: number } when someone in your call, you
          * included, starts or stops speaking.
          * "equicord:draft-change" is sent with { channelId: string, draft: string } when a chat input's text changes.
+         * "equicord:draft-selection" is sent with { channelId: string, start: number, selected: string } when the cursor
+         * or the selection moves, start in UTF-8 bytes. x86-64 only.
          * "equicord:channel-select" is sent with { channelId: string, guildId: string | null } when Phoenix opens a channel.
+         * "equicord:open-url" is sent with { url: string } before Phoenix hands an address to the system. A before handler
+         * can return { url } with another address, or false to keep it closed. Addresses from openExternal are not sent.
          * "equicord:messages-loaded" is sent with { channelId: string } when a page of a channel's history lands. */
         gateway?: Record<string, Listener>;
         /** Runs before Discord sees the event. Keep it fast, it holds the event for at most 100 ms. */
         gatewayBefore?: Record<string, Interceptor>;
+        /** Also rewrites messages Phoenix loads from history, search, pins and mentions. true runs gatewayBefore.MESSAGE_CREATE
+         * on each of them, a function runs instead of it. Return the new message, false to hide it, nothing to leave it alone.
+         * The message has a guild_id when its channel is known, but no member. x86-64 only. */
+        rewriteHistory?: boolean | ((message: Record<string, any>) => unknown);
+        /** Runs on the reply to a profile request before Phoenix reads it. Return the new body to replace it. x86-64 only. */
+        onProfileResponse?(profile: Record<string, any>, url: string): Record<string, any> | void;
         /** Outbound gateway observers keyed by opcode name/number (e.g. "PRESENCE_UPDATE", "VOICE_STATE_UPDATE", "IDENTIFY", "*"). */
         gatewaySend?: Record<string, (data: any, frame: OutboundGatewayFrame) => void>;
         /** Outbound gateway interceptors keyed by opcode name/number. Return modified data, false to drop, or void. */
@@ -507,7 +519,8 @@ declare namespace Equicord {
 
     interface OutgoingRestRequest {
         readonly method: "GET" | "POST" | "PUT" | "DELETE" | "PATCH";
-        readonly url: string;
+        /** The API path with its query. A changed one has to start with a slash too. */
+        url: string;
         body: any;
     }
 
@@ -571,6 +584,8 @@ declare namespace Equicord {
         url: string;
         query?: Record<string, string | number | boolean | null | undefined>;
         body?: Json;
+        /** Sent as multipart/form-data in place of body, for the few endpoints that take files. */
+        form?: { name: string; value: string | Uint8Array; filename?: string; type?: string; }[];
         headers?: Record<string, string>;
     }
 
@@ -801,6 +816,30 @@ declare namespace Equicord {
         setSilentTyping?(enabled: boolean, checkChannel?: boolean): void;
         /** Opens a channel in Phoenix's window, at a message when one is given. Leave guildId out for DMs. */
         openChannel?(channelId: string, guildId?: string | null, messageId?: string | null): boolean;
+        /** Opens a user's full profile, with their server profile when a server is given. It opens on the next mouse or key
+         * event in Phoenix's main window, so right after the click that asked for it. x86-64 only. */
+        openUserProfile?(userId: string, guildId?: string | null): boolean;
+        /** Shows the DMs of each group at the top of the DM list, in order, and the others after them. A collapsed group
+         * keeps its first DM and the selected one. Null gives the list back to Phoenix. x86-64 only. */
+        setDmListLayout?(layout: {
+            groups: { channels: string[]; collapsed?: boolean; }[];
+            /** Keep the order of channels in a group, not Phoenix's most recent first. */
+            custom?: boolean;
+            othersCollapsed?: boolean;
+            selected?: string | null;
+        } | null): void;
+        /** The first DM shown of each group of setDmListLayout, then of the others. Null for one with none. */
+        dmListHeads?(): (string | null)[];
+        /** The server folder of each server in one, for BetterFolders. x86-64 only. */
+        setGuildFolders?(folders: Record<string, string>): void;
+        /** Milliseconds without input before Phoenix goes idle, null for its own. Its phone notification timeout stays.
+         * False when it could not be set. x86-64 only. */
+        setIdleTimeout?(ms: number | null): boolean;
+        /** The lines under a server's tooltip in the server list, with a green and a grey dot. Null for the server takes
+         * back all of them. x86-64 only. */
+        setServerTooltipCounts?(guildId: string | null, online?: string | null, total?: string | null): void;
+        /** The names speak() takes as a voice, with their language. Windows only. */
+        narratorVoices?(): { name: string; language: string; }[];
         /** Whether the anonymise button is on for each upload the composer shows, in the order the message sends them. */
         anonymisedUploads?(): boolean[];
         /** Whether your camera is on, null before Phoenix has a voice client. */
@@ -849,6 +888,41 @@ declare namespace Equicord {
             shuffling?: boolean;
             repeating?: boolean;
         } | null): boolean;
+        /** SpotifyControls' player above the account panel. Its clicks come back as "equicord:spotify-controls". */
+        setSpotifyPlayer?(data: {
+            id: string;
+            name: string;
+            artist: string;
+            album?: string;
+            /** An https picture. */
+            artwork?: string;
+            isPlaying: boolean;
+            positionMs: number;
+            durationMs: number;
+            shuffling: boolean;
+            repeating: boolean;
+            repeatsTrack: boolean;
+        } | null): boolean;
+        /** There when AlwaysAnimate's native patches are in, so its plugin has nothing left to do. */
+        alwaysAnimates?(): boolean;
+        /** ImageZoom's lens in the media viewer while the left button is held, off with null. Windows x64 only. */
+        setImageLens?(lens: { size: number; zoom: number; square?: boolean; nearest?: boolean; } | null): void;
+        /** Whether the lens is over a picture now. Phoenix gets no wheel while it is. */
+        imageLensShown?(): boolean;
+        /** Plays a video from Discord's CDN in a small window that stays on top of all others. Windows x64 only. */
+        openVideoWindow?(video: { url: string; width?: number; height?: number; loop?: boolean; }): boolean;
+        /** VoiceMessages' recorder. "start" opens the default microphone or throws, "elapsed" gives ms, "stop" encodes the
+         * take and "file" reads an audio file given as base64. "result" is null until that is done, then gives the
+         * waveform, the length and for a take the Ogg Opus file as base64. "cancel" drops everything. */
+        voiceRecorder?(op: "start" | "stop" | "cancel" | "elapsed" | "result" | "file", data?: string): any;
+        /** Shows another https picture as a user's banner, or with null Phoenix's own again. Phoenix only asks for the
+         * banner of a user whose profile has a banner hash. Clear yours in stop(). x86-64 only. */
+        setUserBanner?(userId: string, url: string | null): boolean;
+        /** Shows another https picture for the avatar decoration with this `asset`. Clear yours in stop(). x86-64 only. */
+        setAvatarDecoration?(asset: string, url: string | null): boolean;
+        /** Runs a script in every document of the web embeds (YouTube, Spotify) Phoenix opens from now on, before the
+         * page's own scripts. Null removes it. Windows x64 only. */
+        setEmbedScript?(id: string, script: string | null): boolean;
         /** Turns Phoenix's mic test loopback on or off. False where it can't run, as on Linux. */
         setMicLoopback?(enabled: boolean): boolean;
         /** Whether streamer mode is on, null before the account is ready. */
@@ -866,10 +940,27 @@ declare namespace Equicord {
         /** Toggles self mute or self deafen the way Phoenix's keybinds do. False when it can't. */
         toggleSelfMute?(): boolean;
         toggleSelfDeaf?(): boolean;
+        /** Shows the picture at an https address as a user's avatar everywhere, null takes it back. False past 20000 users.
+         * A picture that is already on screen changes when Phoenix draws it again. x86-64 only. */
+        setUserAvatar?(userId: string, url: string | null): boolean;
+        /** Draws the names of these users in a color of `#rrggbb`, by user id, replacing the earlier ones. Without `overRole` a
+         * member with a role color keeps it. */
+        setUserNameColors?(colors: Record<string, { color: string; overRole: boolean; }>): void;
+        /** Loads attached images at their own size ("full") or as they were uploaded ("original") instead of scaled down.
+         * Windows and Linux x64 only. */
+        setAttachmentQuality?(quality: "full" | "original" | null): void;
         listPluginSettings?(): Record<string, string[]>;
         getDebugInfo?(): {
             equicordVersion: string;
             gitHash: string;
+            /** When the commit it was built from was made, in milliseconds. */
+            buildTimestamp: number | null;
+            devBuild: boolean;
+            /** Whether the last update check found a newer version that is not installed yet. */
+            outdated: boolean;
+            /** Phoenix's version, null when it does not run from a phoenix-<version> folder. */
+            clientVersion: string | null;
+            releaseChannel: string | null;
             os: string;
             arch: string;
             exe: string;
@@ -886,6 +977,74 @@ declare namespace Equicord {
         };
         /** Restarts Phoenix the way the Restart buttons in Equicord's settings do. */
         relaunch?(): void;
+        /** Starts a reply the way Phoenix's own Reply does. `mention` decides the ping, without it plugins and `shift` do.
+         * False when the channel is not open. x86-64 only, like the calls below. */
+        replyToMessage?(channelId: string, messageId: string, options?: { mention?: boolean; shift?: boolean; }): boolean;
+        /** Whether the row of a message was drawn in the last `ms` milliseconds. */
+        drawnWithin?(messageId: string, ms: number): boolean;
+        /** Opens the editor on your own message. False when the channel is not open. */
+        editMessage?(channelId: string, messageId: string): boolean;
+        /** There when a before handler of "equicord:reply-before" is asked about each reply that starts, with
+         * { messageId, channelId, guildId, authorId, mention, toggle }. Return it with mention or toggle changed. */
+        asksBeforeReply?(): boolean;
+        /** IrcColors' settings, or null for Phoenix's own name colors. */
+        setIrcColors?(options: Record<string, any> | null): void;
+        /** Draws avatars in front of user mentions in messages. */
+        setMentionAvatars?(options: { showAtSymbol: boolean; } | null): void;
+        /** Which of RoleColorEverywhere's places are colored, `messageText` in percent. */
+        setRoleColors?(places: { chatMentions?: boolean; memberList?: boolean; messageText?: number; }): void;
+        /** Colors names even while the role color setting shows dots. */
+        setColoredNamesWithDots?(enabled: boolean): void;
+        /** The CSS color a name has in the chat of a server, null for none. */
+        nameColor?(userId: string, guildId?: string | null): string | null;
+        /** Who types in a channel, drawn with avatars and colors in the typing line, or null for Phoenix's own line. */
+        setTypers?(channelId: string, line: {
+            guildId: string | null;
+            typers: { id: string; name: string; avatar: string; }[];
+            avatars: boolean;
+            colors: boolean;
+            /** How many to name where Phoenix only says that several people are typing. */
+            several: number;
+        } | null): void;
+        /** Sends "equicord:reply-shown" with { channelId, messageId } once for each reply drawn. */
+        watchReplies?(enabled: boolean): void;
+        /** A short text at the end of the line that quotes the message a reply answers. */
+        setReplyText?(messageId: string, text: string): void;
+        /** Replaces `found` in the current channel's draft when it is still at `start`, a place in UTF-8 bytes. */
+        replaceInDraft?(start: number, found: string, text: string): void;
+        /** Sends "equicord:name-shown" with { guildId, userId, name, channelId, messageId } once for each name drawn in these
+         * places, the name as Phoenix shows it. Asks again about all of them when called again. */
+        watchNames?(places: { messages?: boolean; mentions?: boolean; memberList?: boolean; }): void;
+        /** What to draw for a name of "equicord:name-shown". A member list only shows the first part. `color` is hex, rgb()
+         * or hsl(), without one a part has the name's color, `brightness` percent lighter or darker. */
+        setNameLabel?(guildId: string | null, userId: string, name: string, label: {
+            name: string;
+            noAtSign?: boolean;
+            rest: { text: string; color?: string; brightness?: number; }[];
+        }): void;
+        /** Shows the buttons over a message as they are while Shift is held. */
+        expandMessageButtons?(enabled: boolean): void;
+        /** Leaves out the Nitro offer over the chat input of a message past the length limit. */
+        hideLimitBanner?(hidden: boolean): void;
+        /** Which server emoji the message box suggests after a colon. */
+        setSuggestedServerEmojis?(shown: "onlyUnicode" | "currentServer" | "all"): void;
+        /** Suggests these emoji first, by id or for the others by name or character. Null for Phoenix's order. */
+        setFavoriteEmojisFirst?(emojis: readonly string[] | null): void;
+        /** Whether reaction pickers open with Super Reaction on. For accounts with Nitro. */
+        setSuperReactByDefault?(enabled: boolean): void;
+        /** How many quick reactions the bar over a message has, up to 42. Null for Phoenix's three. */
+        setQuickReactionCount?(count: number | null): void;
+        /** Has channel rows ask for the indicators set with setChannelTyping. */
+        watchChannelRows?(enabled: boolean): void;
+        /** Who types in a channel, on its row in the channel list. At most three avatars show. */
+        setChannelTyping?(channelId: string, indicator: { avatars: string[]; dots: boolean; } | null): void;
+        /** Draws the channel rows again, for the next step of the dots. */
+        redrawChannelRows?(): void;
+        /** Sends "equicord:reaction-shown" with { channelId, messageId, emoji, burst } once for each reaction drawn. The
+         * emoji is its id, or its text when it is not custom. */
+        watchReactions?(enabled: boolean): void;
+        /** The avatars drawn in a reaction button. False when it was not drawn yet. */
+        setReactors?(messageId: string, emoji: string, burst: boolean, avatars: string[]): boolean;
     }
 
     type DataStoreKey = string | number | Date | DataStoreKey[];
@@ -1484,6 +1643,8 @@ declare const equicord: {
         /** @deprecated Use chatBox. */
         readonly chatButtons: Equicord.UiSlotRegistry;
         readonly userArea: Equicord.UiSlotRegistry;
+        /** One entry with a menu that opens over the player of setSpotifyPlayer. */
+        readonly spotifyPlayer: Equicord.UiSlotRegistry;
         readonly overlay: {
             viewport(): { width: number; height: number; x: number; y: number } | null;
             draw(items: Equicord.OverlayItem[]): boolean;
@@ -1732,6 +1893,9 @@ declare const equicord: {
         saveJson(defaultName: string, content: string): Promise<boolean>;
         /** False when cancelled. */
         saveBytes(defaultName: string, bytes: Uint8Array): Promise<boolean>;
+        /** Adds up to 10 files to the open channel's message box, as if they were picked. False where Phoenix's own
+         * way of adding files was not found, throws when no chat is open. */
+        attachFiles(files: { name: string; bytes: Uint8Array }[]): boolean;
         /** level 0 stores, 1 to 9 deflate, defaults to 6. */
         zipSync(files: Record<string, Uint8Array>, options?: { level?: number }): Uint8Array;
     };

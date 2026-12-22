@@ -222,6 +222,81 @@ pub fn process_bundled(name: &str, volume: f64) -> Option<Sound> {
     Some(sound)
 }
 
+/// The sample rate and first channel of any audio file Windows can read.
+#[cfg(windows)]
+pub(crate) fn samples(bytes: &[u8]) -> Result<(u32, Vec<f32>), String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let folder = crate::home().join("cache").join("audio");
+    std::fs::create_dir_all(&folder).map_err(|err| err.to_string())?;
+    let name = format!("read-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+    let path = folder.join(name);
+    std::fs::write(&path, bytes).map_err(|err| err.to_string())?;
+    let read = os::samples(&path);
+    let _ = std::fs::remove_file(&path);
+    read
+}
+
+/// Files a crash left behind. Another client may still play the newer ones.
+#[cfg(not(test))]
+fn clear_leftovers() {
+    const KEPT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+    let folder = crate::home().join("cache").join("audio");
+    for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = file.file_name();
+        let ours = ["mix-", "read-"]
+            .iter()
+            .any(|start| name.to_string_lossy().starts_with(start));
+        let age = file
+            .metadata()
+            .and_then(|data| data.modified())
+            .ok()
+            .and_then(|at| at.elapsed().ok());
+        if ours && age.is_some_and(|age| age > KEPT) {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
+}
+
+fn data_uri(audio: &str) -> Result<Vec<u8>, String> {
+    let (head, data) = audio
+        .split_once(',')
+        .ok_or("the data URI has no comma before its data")?;
+    Ok(if head.to_ascii_lowercase().ends_with(";base64") {
+        crate::bridge::b64_decode(data)
+    } else {
+        let mut bytes = Vec::with_capacity(data.len());
+        let mut rest = data.as_bytes();
+        while let [byte, tail @ ..] = rest {
+            let escaped = tail
+                .get(..2)
+                .filter(|hex| *byte == b'%' && hex.iter().all(u8::is_ascii_hexdigit))
+                .and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
+            match escaped {
+                Some(decoded) => {
+                    bytes.push(decoded);
+                    rest = &tail[2..];
+                }
+                None => {
+                    bytes.push(*byte);
+                    rest = tail;
+                }
+            }
+        }
+        bytes
+    })
+}
+
+fn extension(bytes: &[u8]) -> &'static str {
+    match bytes {
+        [b'O', b'g', b'g', b'S', ..] => "ogg",
+        [b'R', b'I', b'F', b'F', ..] => "wav",
+        [b'f', b'L', b'a', b'C', ..] => "flac",
+        [0x1a, 0x45, 0xdf, 0xa3, ..] => "webm",
+        [_, _, _, _, b'f', b't', b'y', b'p', ..] => "m4a",
+        _ => "mp3",
+    }
+}
+
 fn fetch(audio: &str) -> Result<PathBuf, String> {
     static STAGED: AtomicU64 = AtomicU64::new(1);
     let bundled = bundled(audio);
@@ -234,47 +309,13 @@ fn fetch(audio: &str) -> Result<PathBuf, String> {
     let bytes = match (bundled, kind(audio)) {
         (Some(bytes), _) => bytes.to_vec(),
         (None, "url") => crate::api::rest::download(audio).ok_or_else(|| format!("{audio} could not be downloaded"))?,
-        (None, "data-uri") => {
-            let (head, data) = audio
-                .split_once(',')
-                .ok_or("the data URI has no comma before its data")?;
-            if head.to_ascii_lowercase().ends_with(";base64") {
-                crate::bridge::b64_decode(data)
-            } else {
-                let mut bytes = Vec::with_capacity(data.len());
-                let mut rest = data.as_bytes();
-                while let [byte, tail @ ..] = rest {
-                    let escaped = tail
-                        .get(..2)
-                        .filter(|hex| *byte == b'%' && hex.iter().all(u8::is_ascii_hexdigit))
-                        .and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
-                    match escaped {
-                        Some(decoded) => {
-                            bytes.push(decoded);
-                            rest = &tail[2..];
-                        }
-                        None => {
-                            bytes.push(*byte);
-                            rest = tail;
-                        }
-                    }
-                }
-                bytes
-            }
-        }
+        (None, "data-uri") => data_uri(audio)?,
         _ => return Err("the audio is not a URL, a data URI or the name of a Discord sound".to_owned()),
     };
     if bytes.is_empty() {
         return Err("the audio is empty".to_owned());
     }
-    let extension = match &bytes[..] {
-        [b'O', b'g', b'g', b'S', ..] => "ogg",
-        [b'R', b'I', b'F', b'F', ..] => "wav",
-        [b'f', b'L', b'a', b'C', ..] => "flac",
-        [0x1a, 0x45, 0xdf, 0xa3, ..] => "webm",
-        [_, _, _, _, b'f', b't', b'y', b'p', ..] => "m4a",
-        _ => "mp3",
-    };
+    let extension = extension(&bytes);
     let path = file(extension);
     let staged = file(&format!(
         "{}.{}.tmp",
@@ -337,7 +378,10 @@ pub fn run(owner: &str, id: u32, op: Op) {
         let opened = commands.clone();
         let spawned = std::thread::Builder::new()
             .name("equicord-audio".to_owned())
-            .spawn(move || Players::new(opened, crate::bridge::audio_event).run(&received));
+            .spawn(move || {
+                clear_leftovers();
+                Players::new(opened, crate::bridge::audio_event).run(&received);
+            });
         if let Err(err) = spawned {
             return crate::log(&format!("audio: the player thread could not start: {err}"));
         }
@@ -519,6 +563,10 @@ impl<Emit: Fn(&str, u32, &'static str, Value)> Players<Emit> {
                 if let Some(player) = self.players.get_mut(&key) {
                     player.os = Some(os);
                     player.mix = mix;
+                } else {
+                    // The file can only go once nothing has it open.
+                    drop(os);
+                    drop(mix);
                 }
             }
             Err(error) => self.fail(key, error),

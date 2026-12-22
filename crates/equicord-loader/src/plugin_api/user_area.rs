@@ -11,20 +11,16 @@
 use core::ffi::c_void;
 use std::cell::Cell;
 use std::collections::BTreeSet;
-#[cfg(target_os = "macos")]
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Condvar, OnceLock};
-#[cfg(target_os = "macos")]
-use std::time::Duration;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use crate::api::{ARC_TAG, settings_model};
 use crate::components::gpui::{self, Div, Gpui};
-#[cfg(target_os = "macos")]
 use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
 use crate::utils::image::{Callees, Image};
 use crate::utils::ops::{self, Op, Reg};
@@ -60,7 +56,6 @@ static MUSIC_CARD_HOVERED: AtomicBool = AtomicBool::new(false);
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 static MUSIC_ANIMATING: AtomicBool = AtomicBool::new(false);
 static MUSIC_PLAYING: AtomicBool = AtomicBool::new(false);
-#[cfg(target_os = "macos")]
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 static MUSIC_TICKER_STARTED: AtomicBool = AtomicBool::new(false);
 static LAST_USER_PANELS_APP: AtomicUsize = AtomicUsize::new(0);
@@ -76,19 +71,21 @@ static MUSIC_HOVER_ANIM: Mutex<Option<HoverAnimState>> = Mutex::new(None);
 static SPOTIFY_POLLER_STARTED: AtomicBool = AtomicBool::new(false);
 static SPOTIFY_STATE: Mutex<Option<MusicPlayerState>> = Mutex::new(None);
 static EXTERNAL_MUSIC_STATE: Mutex<Option<MusicPlayerState>> = Mutex::new(None);
+// SpotifyControls' player, which goes before MusicControls' cards.
+static SPOTIFY_PLAYER: Mutex<Option<MusicPlayerState>> = Mutex::new(None);
 static LYRICS_STATE: Mutex<Option<MusicLyricsState>> = Mutex::new(None);
 thread_local! {
     static BARE_BUTTON: Cell<bool> = const { Cell::new(false) };
     #[cfg(target_arch = "x86_64")]
     static IN_HOST_DETOUR: Cell<bool> = const { Cell::new(false) };
 }
-#[cfg(target_os = "macos")]
 const MOST_CACHED_ARTWORK: usize = 64;
-#[cfg(target_os = "macos")]
 static ARTWORK_CACHE: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 const HOVER_ANIM_SECS: f32 = 0.20;
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+const PLAYER_HEIGHT: f32 = 140.0;
 const MAX_TIME_LABEL_SECS: u64 = 10 * 60 * 60 - 1;
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
@@ -203,11 +200,15 @@ fn request_main_thread_redraw() {
             REDRAW_QUEUED.store(false, Ordering::Release);
         }
     }
+    #[cfg(not(target_os = "macos"))]
+    if crate::plugin_api::notifications::card::focused() {
+        crate::components::gpui::redraw_workspace();
+        crate::plugin_api::notifications::wake();
+    }
 }
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn ensure_music_ticker() {
-    #[cfg(target_os = "macos")]
     {
         if MUSIC_TICKER_STARTED.swap(true, Ordering::AcqRel) {
             return;
@@ -219,7 +220,7 @@ fn ensure_music_ticker() {
             loop {
                 let wait_dur = if MUSIC_ANIMATING.load(Ordering::Acquire) {
                     request_main_thread_redraw();
-                    Duration::from_millis(8)
+                    Duration::from_millis(if cfg!(target_os = "macos") { 8 } else { 16 })
                 } else if MUSIC_PLAYING.load(Ordering::Acquire) {
                     request_main_thread_redraw();
                     Duration::from_millis(500)
@@ -277,6 +278,8 @@ struct MusicPlayerState {
     updated_at: Instant,
     shuffling: bool,
     repeating: bool,
+    repeats_track: bool,
+    from_spotify_controls: bool,
 }
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
@@ -617,7 +620,12 @@ fn refresh_music_playing_flag() {
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .is_some_and(|t| t.playing);
-    if !native_playing && !ext_playing {
+    let own_playing = SPOTIFY_PLAYER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|t| t.playing);
+    if !native_playing && !ext_playing && !own_playing {
         MUSIC_PLAYING.store(false, Ordering::Release);
     }
 }
@@ -643,59 +651,75 @@ pub fn set_music_lyrics(val: &Value) {
     request_main_thread_redraw();
 }
 
-pub fn set_external_music_state(val: &Value) {
-    let mut guard = EXTERNAL_MUSIC_STATE.lock().unwrap_or_else(|e| e.into_inner());
-    if val.is_null() {
-        *guard = None;
-        drop(guard);
-        refresh_music_playing_flag();
-        request_main_thread_redraw();
-        return;
-    }
-    let title = val["name"].as_str().unwrap_or_default().trim().to_owned();
+fn player_state(val: &Value) -> Option<MusicPlayerState> {
+    let text = |key: &str| val[key].as_str().unwrap_or_default().trim().to_owned();
+    let title = text("name");
     if title.is_empty() {
-        *guard = None;
-        drop(guard);
-        refresh_music_playing_flag();
-        request_main_thread_redraw();
-        return;
+        return None;
     }
-    let service = val["service"].as_str().unwrap_or("Music").to_owned();
-    let track_id = val["id"].as_str().unwrap_or_default().to_owned();
-    let artist = val["artist"].as_str().unwrap_or_default().to_owned();
-    let album = val["album"].as_str().unwrap_or_default().to_owned();
-    let link = val["link"].as_str().unwrap_or_default().to_owned();
-    let playing = val["isPlaying"].as_bool().unwrap_or(true);
-    let position_ms = val["positionMs"].as_u64().unwrap_or(0);
+    let (artist, album) = (text("artist"), text("album"));
     let duration_ms = val["durationMs"].as_u64().unwrap_or(0);
-    let shuffling = val["shuffling"].as_bool().unwrap_or(false);
-    let repeating = val["repeating"].as_bool().unwrap_or(false);
-    let title_label = truncate_chars(&title, 26);
-    let artist_label = truncate_chars(&artist, 30);
-    let album_label = truncate_chars(&album, 30);
-    let dur_label = mm_ss_label(duration_ms);
-    MUSIC_PLAYING.store(playing, Ordering::Release);
-    *guard = Some(MusicPlayerState {
-        service,
-        track_id,
+    Some(MusicPlayerState {
+        service: val["service"].as_str().unwrap_or("Music").to_owned(),
+        track_id: text("id"),
+        title_label: truncate_chars(&title, 26),
+        artist_label: truncate_chars(&artist, 30),
+        album_label: truncate_chars(&album, 30),
         title,
         artist,
         album,
-        title_label,
-        artist_label,
-        album_label,
-        dur_label,
-        link,
+        dur_label: mm_ss_label(duration_ms),
+        link: text("link"),
         artwork_asset: None,
-        playing,
-        position_ms,
+        playing: val["isPlaying"].as_bool().unwrap_or(true),
+        position_ms: val["positionMs"].as_u64().unwrap_or(0),
         duration_ms,
         updated_at: Instant::now(),
-        shuffling,
-        repeating,
-    });
-    drop(guard);
+        shuffling: val["shuffling"].as_bool().unwrap_or(false),
+        repeating: val["repeating"].as_bool().unwrap_or(false),
+        repeats_track: false,
+        from_spotify_controls: false,
+    })
+}
+
+fn show_player_state(shown: &Mutex<Option<MusicPlayerState>>, state: Option<MusicPlayerState>) {
+    let playing = state.as_ref().is_some_and(|state| state.playing);
+    *shown.lock().unwrap_or_else(|e| e.into_inner()) = state;
+    if playing {
+        MUSIC_PLAYING.store(true, Ordering::Release);
+    } else {
+        refresh_music_playing_flag();
+    }
     request_main_thread_redraw();
+}
+
+pub fn set_external_music_state(val: &Value) {
+    show_player_state(&EXTERNAL_MUSIC_STATE, player_state(val));
+}
+
+pub fn set_spotify_player(val: &Value) {
+    let mut state = player_state(val);
+    if let Some(state) = &mut state {
+        state.from_spotify_controls = true;
+        state.repeats_track = val["repeatsTrack"].as_bool().unwrap_or(false);
+        let artwork = val["artwork"].as_str().unwrap_or_default();
+        state.artwork_asset = cached_artwork(artwork);
+        if state.artwork_asset.is_none() && artwork.starts_with("https://") {
+            let (artwork, track_id) = (artwork.to_owned(), state.track_id.clone());
+            std::thread::spawn(move || {
+                let Some(asset) = resolve_artwork_asset(&artwork) else {
+                    return;
+                };
+                let mut shown = SPOTIFY_PLAYER.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(state) = shown.as_mut().filter(|state| state.track_id == track_id) {
+                    state.artwork_asset = Some(asset);
+                }
+                drop(shown);
+                request_main_thread_redraw();
+            });
+        }
+    }
+    show_player_state(&SPOTIFY_PLAYER, state);
 }
 
 #[cfg(target_os = "macos")]
@@ -805,19 +829,22 @@ end if"#;
         updated_at: Instant::now(),
         shuffling,
         repeating,
+        repeats_track: false,
+        from_spotify_controls: false,
     })
 }
 
-#[cfg(target_os = "macos")]
+fn cached_artwork(url: &str) -> Option<String> {
+    let guard = ARTWORK_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    guard.as_ref().and_then(|m| m.get(url).cloned())
+}
+
 fn resolve_artwork_asset(url: &str) -> Option<String> {
     if !url.starts_with("https://") {
         return None;
     }
-    {
-        let guard = ARTWORK_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(cached) = guard.as_ref().and_then(|m| m.get(url).cloned()) {
-            return Some(cached);
-        }
+    if let Some(cached) = cached_artwork(url) {
+        return Some(cached);
     }
     let bytes = crate::plugin_api::badges::recognition::download(url)?;
     if bytes.is_empty() {
@@ -902,8 +929,34 @@ fn on_music_left_click(action: &'static str, app: *mut c_void) {
 }
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn from_spotify_controls() -> bool {
+    settings_model::get_or("plugins.SpotifyControls.enabled", false)
+        && SPOTIFY_PLAYER.lock().is_ok_and(|shown| shown.is_some())
+}
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn spotify_controls_action(action: &str, app: *mut c_void) {
+    crate::bridge::dispatch_event("equicord:spotify-controls", json!({ "action": action }));
+    Gpui::notify_current_view(app);
+}
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+fn on_spotify_controls_click(action: &'static str, app: *mut c_void) {
+    spotify_controls_action(action, app);
+}
+
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn on_music_seek(pct: f32, app: *mut c_void) {
     let pct = f64::from(pct.clamp(0.0, 1.0));
+    if from_spotify_controls() {
+        if let Ok(mut shown) = SPOTIFY_PLAYER.lock()
+            && let Some(track) = shown.as_mut()
+        {
+            track.position_ms = (track.duration_ms as f64 * pct) as u64;
+            track.updated_at = Instant::now();
+        }
+        return spotify_controls_action(&format!("seek:{pct:.4}"), app);
+    }
     let is_spotify = SPOTIFY_STATE
         .lock()
         .ok()
@@ -937,6 +990,9 @@ fn on_music_seek(pct: f32, app: *mut c_void) {
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn on_music_action_with_app(action: &'static str, app: *mut c_void) {
+    if from_spotify_controls() {
+        return spotify_controls_action(action.strip_prefix("music:").unwrap_or(action), app);
+    }
     let is_spotify = SPOTIFY_STATE
         .lock()
         .ok()
@@ -1100,6 +1156,11 @@ fn render_lyrics_strip(g: &Gpui, line: &str) -> Div {
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 fn active_music_track() -> Option<ActiveTrack> {
+    if settings_model::get_or("plugins.SpotifyControls.enabled", false)
+        && let Some(track) = SPOTIFY_PLAYER.lock().ok().and_then(|shown| shown.clone())
+    {
+        return Some((track, true, false));
+    }
     if !settings_model::get_or("plugins.MusicControls.enabled", false) {
         return None;
     }
@@ -1153,7 +1214,15 @@ fn build_music_player_div(g: &Gpui, track: MusicPlayerState, show_player: bool, 
         .and_then(|v| v.as_str().map(|s| s == "above"))
         .unwrap_or(false);
     let show_note = settings_model::get_or("plugins.MusicControls.showMusicNoteOnNoLyrics", true);
-    let hover_controls = settings_model::get_or("plugins.MusicControls.hoverControls", false);
+    let owned = track.from_spotify_controls;
+    let hover_controls = settings_model::get_or(
+        if owned {
+            "plugins.SpotifyControls.hoverControls"
+        } else {
+            "plugins.MusicControls.hoverControls"
+        },
+        false,
+    );
     ensure_music_icons();
     MUSIC_PLAYING.store(track.playing, Ordering::Release);
     ensure_music_ticker();
@@ -1283,10 +1352,23 @@ fn build_music_player_div(g: &Gpui, track: MusicPlayerState, show_player: bool, 
             style.px::<2>(style.layout.size, 44.0);
             style.flex_shrink(0.0);
         });
-        let art_slot = g.child(
-            g.attach_left_click(art_wrap, "music:open", on_music_left_click),
-            art_box,
-        );
+        let art_wrap = g.attach_left_click(art_wrap, "music:open", on_music_left_click);
+        let art_wrap = if owned {
+            g.attach_right_click(art_wrap, "menu:cover", on_spotify_controls_click)
+        } else {
+            art_wrap
+        };
+        let art_slot = g.child(art_wrap, art_box);
+        let line = |label: Div, click: &'static str, menu: &'static str| {
+            if !owned {
+                return label;
+            }
+            let row = g.style(g.div(), |style| {
+                style.px::<1>(style.layout.min_size, 0.0);
+            });
+            let row = g.attach_left_click(row, click, on_spotify_controls_click);
+            g.child(g.attach_right_click(row, menu, on_spotify_controls_click), label)
+        };
 
         let mut info = g.style(g.flex_col(g.flex(g.div())), |style| {
             style.flex_grow(1.0);
@@ -1295,12 +1377,15 @@ fn build_music_player_div(g: &Gpui, track: MusicPlayerState, show_player: bool, 
             style.px::<2>(style.layout.gap, 1.0);
             style.put(style.layout.overflow, [2u8; 2]);
         });
-        info = g.child(info, g.text(&track.title_label, 13.5, 700.0, [0.0, 0.0, 1.0, 1.0]));
+        let title = g.text(&track.title_label, 13.5, 700.0, [0.0, 0.0, 1.0, 1.0]);
+        info = g.child(info, line(title, "song", "menu:song"));
         if !track.artist_label.is_empty() {
-            info = g.child(info, g.text(&track.artist_label, 12.0, 400.0, [0.0, 0.0, 0.80, 1.0]));
+            let artist = g.text(&track.artist_label, 12.0, 400.0, [0.0, 0.0, 0.80, 1.0]);
+            info = g.child(info, line(artist, "artist", "menu:artist"));
         }
         if !track.album_label.is_empty() {
-            info = g.child(info, g.text(&track.album_label, 12.0, 400.0, [0.0, 0.0, 0.72, 1.0]));
+            let album = g.text(&track.album_label, 12.0, 400.0, [0.0, 0.0, 0.72, 1.0]);
+            info = g.child(info, line(album, "album", "menu:album"));
         }
 
         let top_row = g.style(g.flex(g.div()), |style| {
@@ -1430,18 +1515,27 @@ fn build_music_player_div(g: &Gpui, track: MusicPlayerState, show_player: bool, 
                 ctrls,
                 render_music_control_btn(g, "music:next", ICON_NEXT, 20.0, idle_col, None),
             );
-            ctrls = g.child(
-                ctrls,
-                render_music_control_btn(
-                    g,
-                    "music:repeat",
-                    ICON_REPEAT,
-                    18.0,
-                    if track.repeating { active_green } else { idle_col },
-                    if track.repeating { active_green_bg } else { None },
-                ),
+            let mut repeat = render_music_control_btn(
+                g,
+                "music:repeat",
+                ICON_REPEAT,
+                18.0,
+                if track.repeating { active_green } else { idle_col },
+                if track.repeating { active_green_bg } else { None },
             );
+            if track.repeats_track {
+                repeat = g.child(repeat, g.text("1", 9.0, 700.0, active_green));
+            }
+            ctrls = g.child(ctrls, repeat);
             card = g.child(card, ctrls);
+        }
+        if owned && let Some(entry) = crate::plugin_api::extensions::visible_by_priority("spotify_player").first() {
+            card = crate::plugin_api::button_menu::attach(
+                g,
+                card,
+                entry,
+                crate::plugin_api::button_menu::Placement::Above(PLAYER_HEIGHT),
+            );
         }
 
         wrapper = g.child(wrapper, card);

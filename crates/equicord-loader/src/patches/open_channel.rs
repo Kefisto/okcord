@@ -68,6 +68,18 @@ fn caller_functions(image: &Image, function: usize) -> Vec<usize> {
     callers
 }
 
+/// `select(client, channel, ..)`, the op every channel selection ends in.
+pub(super) fn locate_select(image: &Image) -> Result<usize, String> {
+    let file = b"ops/navigation.rs";
+    let logged = image.functions_at_column(file, 44);
+    let mut selects = image.functions_at_column(file, 26);
+    selects.retain(|function| logged.contains(function));
+    let [(select, _)] = selects[..] else {
+        return Err(format!("navigation select op not unique ({} matches)", selects.len()));
+    };
+    Ok(select)
+}
+
 fn locate(image: &Image) -> Result<Found, String> {
     let mut opens: Vec<usize> = Vec::new();
     let mut links = functions_referencing(image, LINK);
@@ -108,13 +120,7 @@ fn locate(image: &Image) -> Result<Found, String> {
     let [open] = opens[..] else {
         return Err(format!("open_channel_link not unique ({} matches)", opens.len()));
     };
-    let file = b"ops/navigation.rs";
-    let logged = image.functions_at_column(file, 44);
-    let mut selects = image.functions_at_column(file, 26);
-    selects.retain(|function| logged.contains(function));
-    let [(select, _)] = selects[..] else {
-        return Err(format!("navigation select op not unique ({} matches)", selects.len()));
-    };
+    let select = locate_select(image)?;
     let mut shows: BTreeMap<usize, usize> = BTreeMap::new();
     for wrapper in caller_functions(image, select) {
         for caller in caller_functions(image, wrapper) {
@@ -236,6 +242,38 @@ unsafe extern "C-unwind" fn in_workspace(
             &mut cx,
         );
     }
+}
+
+/// Runs `call` with the workspace leased to it. False before Phoenix handed out its handle.
+pub(crate) fn in_workspace_with<T>(
+    app: *mut c_void,
+    data: &T,
+    call: unsafe extern "C-unwind" fn(*const T, *mut c_void, *const c_void, *mut c_void),
+) -> bool {
+    let handle = *HANDLE.lock().unwrap_or_else(|err| err.into_inner());
+    let update = UPDATE.load(Ordering::Relaxed);
+    if handle[0] == 0 || update == 0 {
+        return false;
+    }
+    let vtable = Vtable {
+        drop: 0,
+        size: size_of::<T>(),
+        align: align_of::<T>(),
+        call: [call as *const c_void; 3],
+    };
+    // SAFETY: as in `open`, the closure and its vtable live until the update returns.
+    unsafe {
+        let update: extern "C-unwind" fn(*mut c_void, *const [u64; 4], *const u8, usize, *const T, *const Vtable) =
+            std::mem::transmute(update);
+        update(app, &handle, WORKSPACE.as_ptr(), WORKSPACE.len(), data, &vtable);
+    }
+    true
+}
+
+/// The `Context<Workspace>` Phoenix's workspace functions take, for a call inside an update of it.
+pub(crate) fn workspace_context(app: *mut c_void) -> [u64; 5] {
+    let [id, counts, low, high] = *HANDLE.lock().unwrap_or_else(|err| err.into_inner());
+    [app as u64, id, counts, low, high]
 }
 
 fn open(app: *mut c_void, target: Target) {

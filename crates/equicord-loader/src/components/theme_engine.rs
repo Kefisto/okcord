@@ -175,6 +175,7 @@ static LEAKED_PALETTES: Leaked = Mutex::new(None);
 
 thread_local! {
     static DELETED_TEXT_OVERRIDE: Cell<bool> = const { Cell::new(false) };
+    static TEXT_TINT: Cell<Option<TextTint>> = const { Cell::new(None) };
     static DRAWN_ROOT: Cell<u64> = const { Cell::new(0) };
     static IN_OVERLAY: Cell<bool> = const { Cell::new(false) };
 }
@@ -215,6 +216,122 @@ pub fn set_deleted_text_override(active: bool) {
 
 pub fn is_deleted_text_override() -> bool {
     DELETED_TEXT_OVERRIDE.with(Cell::get)
+}
+
+/// A color to mix into the text of the message that is being built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TextTint {
+    pub rgb: [u8; 3],
+    pub percent: u8,
+}
+
+pub fn set_text_tint(tint: Option<TextTint>) {
+    TEXT_TINT.set(tint);
+}
+
+/// The palette a message's text is drawn with instead of the one at `src`. Null for none.
+pub fn message_text_palette(src: *const Palette, is_light: bool) -> *const Palette {
+    if is_deleted_text_override() {
+        return deleted_text_palette(src, is_light);
+    }
+    TEXT_TINT
+        .get()
+        .map_or(core::ptr::null(), |tint| tinted_text_palette(src, is_light, tint))
+}
+
+pub fn changes_message_text() -> bool {
+    is_deleted_text_override() || TEXT_TINT.get().is_some()
+}
+
+/// `percent` of `tint` mixed into `text` in Oklab, as CSS does it.
+fn mix_oklab(tint: [f32; 3], text: [f32; 3], percent: u8) -> [f32; 3] {
+    let share = f32::from(percent.min(100)) / 100.0;
+    let to_lab = |rgb: [f32; 3]| {
+        let [r, g, b] = rgb.map(|c| {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+        let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+        let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+        [
+            0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
+            1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
+            0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
+        ]
+    };
+    let (tint, text) = (to_lab(tint), to_lab(text));
+    let [l, a, b]: [f32; 3] = core::array::from_fn(|i| tint[i] * share + text[i] * (1.0 - share));
+    let [l, m, s] = [
+        l + 0.396_337_78 * a + 0.215_803_76 * b,
+        l - 0.105_561_346 * a - 0.063_854_17 * b,
+        l - 0.089_484_18 * a - 1.291_485_5 * b,
+    ]
+    .map(|c| c * c * c);
+    [
+        4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_94 * s,
+        -1.268_438 * l + 2.609_757_4 * m - 0.341_319_4 * s,
+        -0.004_196_086_3 * l - 0.703_418_6 * m + 1.707_614_7 * s,
+    ]
+    .map(|c| {
+        if c <= 0.003_130_8 {
+            c * 12.92
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        }
+        .clamp(0.0, 1.0)
+    })
+}
+
+fn build_tinted_text_palette(src: &[u8], layout: ThemeLayout, is_light: bool, tint: TextTint) -> Vec<u64> {
+    let mut out = alloc_words(layout.palette_size);
+    let bytes = words_bytes_mut(&mut out, layout.palette_size);
+    bytes.copy_from_slice(src);
+    for at in (0..layout.color_count()).map(|i| i * 4) {
+        let color = read_u32_at(src, at);
+        let alpha = (color & 0xff) as u8;
+        let (_, saturation, lightness, _) = rgba_u32_to_hsl(color);
+        // The neutrals text is drawn in, the same as for deleted messages.
+        let text = if is_light { lightness <= 0.35 } else { lightness >= 0.72 };
+        if alpha < 160 || saturation >= 0.16 || !text {
+            continue;
+        }
+        let rgb = [24, 16, 8].map(|shift| ((color >> shift) & 0xff) as f32 / 255.0);
+        let mixed = mix_oklab(tint.rgb.map(|c| f32::from(c) / 255.0), rgb, tint.percent);
+        write_u32_at(bytes, at, rgb_f32_to_rgba_u32(mixed, alpha));
+    }
+    out
+}
+
+fn tinted_text_palette(src: *const Palette, is_light: bool, tint: TextTint) -> *const Palette {
+    // Palettes are leaked, and a server has no more colors in use than this.
+    const MOST_TINTS: usize = 256;
+    type Tinted = HashMap<(u64, bool, TextTint), usize>;
+    static CACHE: Mutex<Option<Tinted>> = Mutex::new(None);
+    if src.is_null() {
+        return core::ptr::null();
+    }
+    let layout = current_layout();
+    // SAFETY: `src` points to a live `Palette` of `layout.palette_size` bytes.
+    let bytes = unsafe { core::slice::from_raw_parts(src.cast::<u8>(), layout.palette_size) };
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    let key = (hasher.finish(), is_light, tint);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let cache = cache.get_or_insert_default();
+    if let Some(&cached) = cache.get(&key) {
+        return cached as *const Palette;
+    }
+    if cache.len() >= MOST_TINTS {
+        return core::ptr::null();
+    }
+    let built = build_tinted_text_palette(bytes, layout, is_light, tint);
+    let leaked = leak_words_once(&LEAKED_PALETTES, built, layout.palette_size);
+    cache.insert(key, leaked as usize);
+    leaked.cast()
 }
 
 fn rgb_f32_to_u24([r, g, b]: [f32; 3]) -> u32 {
@@ -1857,5 +1974,24 @@ mod tests {
             crate::utils::arguments::forwards(&image, overlay, 4)
                 .unwrap_or_else(|refusal| panic!("{}", refusal.describe(variable)));
         }
+    }
+
+    #[test]
+    fn a_text_tint_mixes_like_css_and_leaves_what_is_not_text() {
+        let close = |mixed: [f32; 3], css: [u8; 3]| {
+            mixed
+                .iter()
+                .zip(css)
+                .all(|(got, css)| (got * 255.0 - f32::from(css)).abs() <= 1.5)
+        };
+        let (red, white) = ([1.0, 0.0, 0.0], [1.0; 3]);
+        assert!(close(mix_oklab(red, white, 100), [255, 0, 0]));
+        assert!(close(mix_oklab(red, white, 0), [255; 3]));
+        // color-mix(in oklab, red 50%, white)
+        assert!(
+            close(mix_oklab(red, white, 50), [255, 161, 145]),
+            "{:?}",
+            mix_oklab(red, white, 50)
+        );
     }
 }

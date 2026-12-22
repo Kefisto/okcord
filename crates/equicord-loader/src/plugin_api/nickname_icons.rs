@@ -304,6 +304,7 @@ mod native {
     struct Sites {
         profile: usize,
         header_call: Option<(usize, usize)>,
+        #[cfg(any(windows, test))]
         name_row: usize,
         user_offset: usize,
         card_last: bool,
@@ -509,6 +510,7 @@ mod native {
         Ok(Sites {
             profile,
             header_call,
+            #[cfg(any(windows, test))]
             name_row,
             user_offset,
             card_last,

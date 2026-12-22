@@ -189,6 +189,19 @@ pub fn locate_no_mosaic(image: &Image) -> Result<NoMosaicTargets, String> {
     })
 }
 
+/// Frees memory of Phoenix's allocator. It leaks where the allocator was not found.
+///
+/// # Safety
+/// `memory` is a live allocation of `size` bytes and `align` from Phoenix's allocator that nothing uses later.
+pub unsafe fn deallocate(memory: *mut u8, size: usize, align: usize) {
+    let dealloc = NO_MOSAIC_DEALLOC.load(Ordering::Acquire);
+    if dealloc != 0 {
+        // SAFETY: the address was read from layout_mosaic's own calls to it, (ptr, size, align).
+        let dealloc: extern "C-unwind" fn(*mut u8, usize, usize) = unsafe { std::mem::transmute(dealloc) };
+        dealloc(memory, size, align);
+    }
+}
+
 fn single_rows(
     out: *mut RawVec<MosaicRow>,
     ratios: *const f32,

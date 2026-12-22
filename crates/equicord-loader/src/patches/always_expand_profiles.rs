@@ -110,6 +110,10 @@ pub fn locate(image: &Image) -> Result<Targets, String> {
     })
 }
 
+pub fn can_open_profile() -> bool {
+    TARGETS.get().is_some()
+}
+
 pub fn open_profile(
     workspace: *mut c_void,
     user: u64,

@@ -711,6 +711,11 @@ fn submenu_callback_for(target: &str, owner: &str, id: &str, path: &str, depth: 
     ptr as *const RcSubmenuCallback
 }
 
+pub(crate) fn note_message_author(message: u64, author: u64) {
+    CHAT_MSG_AUTHOR.store(author, Ordering::Release);
+    CHAT_MSG_AUTHOR_FOR_MSG.store(message, Ordering::Release);
+}
+
 fn classify_menu(labels: &[String]) -> Option<&'static str> {
     if labels.is_empty() {
         return None;

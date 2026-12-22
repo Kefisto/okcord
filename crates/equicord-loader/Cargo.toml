@@ -11,7 +11,7 @@ workspace = true
 
 [lib]
 crate-type = ["cdylib"]
-name = "equicord"
+name = "okcord"
 
 [features]
 default = ["quickjs"]
@@ -34,3 +34,4 @@ ab_glyph = "0.2.32"
 read-fonts = "0.43.3"
 ureq = "3"
 base64 = "0.22"
+opus-pure = "0.2"

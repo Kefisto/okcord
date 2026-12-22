@@ -88,6 +88,48 @@
         };
     };
 
+    const isMessage = value => typeof value.id === "string" && typeof value.channel_id === "string"
+        && typeof value.content === "string" && Boolean(value.author);
+    // Calls visit with every message in a decoded reply and puts what it returns in the message's place.
+    const mapMessages = (value, visit, depth = 0) => {
+        if (!value || typeof value !== "object" || depth > 6) return value;
+        if (!Array.isArray(value) && isMessage(value)) return visit(value);
+        let next = value;
+        for (const key of Object.keys(value)) {
+            const child = mapMessages(value[key], visit, depth + 1);
+            if (child === value[key]) continue;
+            if (next === value) next = Array.isArray(value) ? value.slice() : { ...value };
+            next[key] = child;
+        }
+        return next;
+    };
+    // Phoenix takes a short history page as the start of the channel, so a message the handler drops stays in the
+    // reply and is deleted locally once its page landed.
+    const rewriteHistory = handler => {
+        const dropped = new Map();
+        const removeDropped = channelId => {
+            const ids = dropped.get(channelId);
+            dropped.delete(channelId);
+            for (const id of ids ?? []) dispatchLocal("MESSAGE_DELETE", { id, channel_id: channelId, __equicordHidden: true });
+        };
+        listen("before")("equicord:messages-response", response => {
+            const guild = /^\/guilds\/(\d+)\//.exec(response.url)?.[1];
+            const body = mapMessages(response.body, message => {
+                const guild_id = message.guild_id ?? guild ?? stores.channel(message.channel_id)?.guild_id;
+                const result = guard("rewriteHistory", () => handler(guild_id ? { ...message, guild_id } : { ...message }, "MESSAGE_CREATE"));
+                if (result === false) {
+                    if (dropped.size > 64) dropped.delete(dropped.keys().next().value);
+                    if (!dropped.has(message.channel_id)) dropped.set(message.channel_id, new Set());
+                    dropped.get(message.channel_id).add(message.id);
+                    return message;
+                }
+                return result && typeof result === "object" && !(result instanceof Promise) ? result : message;
+            });
+            return body === response.body ? undefined : { ...response, body };
+        });
+        listen("after")("equicord:messages-loaded", ({ channelId }) => removeDropped(channelId));
+    };
+
     const badgeFields = ["id", "description", "iconSrc", "link", "position", "key", "name", "detail", "infoLabel", "largeIconSrc", "obtainedAt", "rarity", "style", "contextMenu"];
     const plainBadge = badge => Object.fromEntries(badgeFields.filter(field => badge?.[field] != null).map(field => [field, badge[field]]));
     const answerBadges = payload => {
@@ -192,7 +234,7 @@
     };
 
     const request = method => options => new Promise((resolve, reject) => {
-        const { url, query, body, headers } = typeof options === "string" ? { url: options } : options;
+        const { url, query, body, form, headers } = typeof options === "string" ? { url: options } : options;
         if (typeof url !== "string" || !url.startsWith("/") || url.startsWith("//")) {
             throw new TypeError("url must be an API path like /users/@me");
         }
@@ -203,8 +245,31 @@
         if (pairs.length) path += (path.includes("?") ? "&" : "?") + pairs.join("&");
         const id = host.requestId();
         requests.set(id, { resolve, reject });
-        host.request(id, JSON.stringify({ method, path, body, headers }));
+        host.request(id, JSON.stringify({ method, path, body, headers, ...(form && { form: bytesToBase64(encodeForm(form)) }) }));
     });
+
+    // rest.rs sends the same boundary in the content type.
+    const encodeForm = parts => {
+        const { TextEncoder } = getCodecApis();
+        const encoder = new TextEncoder();
+        const boundary = "--EquicordFormBoundary7MA4YWxkTrZu0gW";
+        const clean = text => String(text).replace(/["\r\n]/g, "_");
+        const chunks = [];
+        for (const { name, value, filename, type } of parts) {
+            const file = filename === undefined ? "" : `; filename="${clean(filename)}"`;
+            const kind = type === undefined ? "" : `Content-Type: ${clean(type)}\r\n`;
+            chunks.push(encoder.encode(`${boundary}\r\nContent-Disposition: form-data; name="${clean(name)}"${file}\r\n${kind}\r\n`));
+            chunks.push(typeof value === "string" ? encoder.encode(value) : value, encoder.encode("\r\n"));
+        }
+        chunks.push(encoder.encode(`${boundary}--\r\n`));
+        const out = new Uint8Array(chunks.reduce((length, chunk) => length + chunk.length, 0));
+        let at = 0;
+        for (const chunk of chunks) {
+            out.set(chunk, at);
+            at += chunk.length;
+        }
+        return out;
+    };
 
     const _b64Table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     const bytesToBase64 = bytes => {
@@ -1809,6 +1874,10 @@
                     host.saveBytes(id, String(defaultName), bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
                 });
             },
+            attachFiles(files) {
+                if (!native.attachFiles) return false;
+                return native.attachFiles(files.map(({ name, bytes }) => [String(name), bytesToBase64(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes))])) === true;
+            },
             zipSync(files, { level = 6 } = {}) {
                 const entries = Object.entries(files);
                 return host.zip(entries.map(([name]) => name), entries.map(([, bytes]) => bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)), Number(level));
@@ -2727,6 +2796,7 @@
                 gifPicker: makeSlot("gif_picker"),
                 chatButtons: makeSlot("chat_button"),
                 userArea: makeSlot("user_area"),
+                spotifyPlayer: makeSlot("spotify_player"),
                 overlay: {
                     viewport: () => JSON.parse(host.overlay("")),
                     draw: items => host.overlay(JSON.stringify(items)) === "true",
@@ -3464,6 +3534,18 @@
                 equicord.ui.profileCollections.addProfileCollection(manifest.name, render.bind(plugin), priority);
             }
             if (plugin.onBeforeRestRequest) equicord.RestAPI.onBeforeRequest(plugin.onBeforeRestRequest.bind(plugin));
+            if (plugin.rewriteHistory) {
+                const live = plugin.gatewayBefore?.MESSAGE_CREATE;
+                const handler = typeof plugin.rewriteHistory === "function" ? plugin.rewriteHistory : live;
+                if (typeof handler === "function") rewriteHistory(handler.bind(plugin));
+            }
+            if (plugin.onProfileResponse) {
+                const handler = plugin.onProfileResponse.bind(plugin);
+                listen("before")("equicord:profile-response", response => {
+                    const body = handler(response.body, response.url);
+                    return body && typeof body === "object" ? { ...response, body } : undefined;
+                });
+            }
             if (plugin.gatewaySendBefore) {
                 for (const [op, handler] of Object.entries(plugin.gatewaySendBefore)) {
                     equicord.gateway.beforeSend(op, handler.bind(plugin));

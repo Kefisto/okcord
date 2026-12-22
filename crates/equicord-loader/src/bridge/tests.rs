@@ -7,6 +7,15 @@ use super::*;
 use crate::api::settings_model::tests::LOCK;
 use crate::utils::fnv::{FNV1A_64_OFFSET, fnv1a_64};
 
+#[path = "parity/a.rs"]
+mod parity_a;
+#[path = "parity/b.rs"]
+mod parity_b;
+#[path = "parity/c.rs"]
+mod parity_c;
+#[path = "parity/d.rs"]
+mod parity_d;
+
 struct Rig {
     engine: Engine,
     tasks: Receiver<Task>,
@@ -634,7 +643,7 @@ fn work_left_in_promise_jobs_counts_against_the_time_limit() {
     let started = Instant::now();
     assert!(matches!(rig.before("TEST", "{}"), Some(Verdict::Pass)));
     assert!(started.elapsed() < Duration::from_millis(50));
-    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
+    let log = std::fs::read_to_string(rig.home.join("okcord.log")).unwrap_or_default();
     assert_eq!(log.matches("a before handler returned a promise").count(), 1);
     assert_eq!(log.matches("TestJobs: stopped until the next restart").count(), 1);
 }
@@ -649,7 +658,7 @@ fn jobs_that_queue_themselves_again_end_with_the_time_limit() {
     let started = Instant::now();
     assert!(matches!(rig.before("TEST", "{}"), Some(Verdict::Pass)));
     assert!(started.elapsed() < Duration::from_secs(3));
-    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
+    let log = std::fs::read_to_string(rig.home.join("okcord.log")).unwrap_or_default();
     assert_eq!(log.matches("TestChain: took too long and was interrupted").count(), 1);
 }
 
@@ -670,7 +679,7 @@ fn jobs_left_queued_do_not_count_against_the_next_plugin() {
         assert!(matches!(rig.before("OTHER", "{}"), Some(Verdict::Drop)));
         assert!(started.elapsed() < Duration::from_millis(50));
     }
-    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
+    let log = std::fs::read_to_string(rig.home.join("okcord.log")).unwrap_or_default();
     assert_eq!(log.matches("TestLeaver: took too long and was interrupted").count(), 1);
     assert!(!log.contains("TestVictim"));
 }
@@ -696,7 +705,7 @@ fn jobs_that_outlive_the_flush_stop_their_plugin_and_restart_the_rest() {
     assert!(matches!(rig.before("TEST", "{}"), Some(Verdict::Pass)));
     assert!(started.elapsed() < Duration::from_millis(50));
     assert_eq!(rig.storage("TestKept")["starts"], json!(2));
-    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
+    let log = std::fs::read_to_string(rig.home.join("okcord.log")).unwrap_or_default();
     assert_eq!(
         log.matches("TestChains: left work queued that could not be stopped")
             .count(),
@@ -719,7 +728,7 @@ fn jobs_a_plugin_queues_while_loading_run_inside_its_own_load() {
     let started = Instant::now();
     assert!(matches!(rig.before("TEST", "{}"), Some(Verdict::Drop)));
     assert!(started.elapsed() < Duration::from_millis(50));
-    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
+    let log = std::fs::read_to_string(rig.home.join("okcord.log")).unwrap_or_default();
     assert_eq!(
         log.matches("TestTop: failed to load: the work it queued while loading took too long")
             .count(),
@@ -1365,7 +1374,7 @@ fn bundled_plugins_load_and_start() {
         );
         plugins::unregister(&name);
     }
-    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
+    let log = std::fs::read_to_string(rig.home.join("okcord.log")).unwrap_or_default();
     assert!(
         !log.contains("failed to load")
             && !log.contains("took too long")
@@ -1373,7 +1382,7 @@ fn bundled_plugins_load_and_start() {
             && !log.contains("TypeError")
             && !log.contains("ReferenceError")
             && !log.contains("SyntaxError"),
-        "unexpected plugin errors in equicord.log:\n{log}"
+        "unexpected plugin errors in okcord.log:\n{log}"
     );
 }
 
@@ -1679,6 +1688,108 @@ fn unindent_trims_code_blocks_on_send_and_edit() {
         Some(Verdict::Replace(json)) if serde_json::from_str::<Value>(&json).unwrap() == json!({ "channelId": "1", "messageId": "2", "content": "```\nx\n```" })
     ));
     plugins::unregister("Unindent");
+}
+
+fn reply(rig: &mut Rig, event: &str, url: &str, body: Value) -> Option<Value> {
+    let data = json!({ "method": "GET", "url": url, "status": 200, "body": body }).to_string();
+    match rig.before(event, &data) {
+        Some(Verdict::Replace(next)) => Some(serde_json::from_str::<Value>(&next).unwrap()["body"].clone()),
+        Some(Verdict::Pass) => None,
+        _ => panic!("{event} was dropped or not answered"),
+    }
+}
+
+#[test]
+fn messages_in_history_search_and_pins_are_rewritten_like_live_ones() {
+    let mut rig = Rig::new();
+    rig.builtin("Unindent");
+    let message =
+        |id: &str, content: &str| json!({ "id": id, "channel_id": "1", "content": content, "author": { "id": "9" } });
+    let (before, after) = (message("5", "```\n  x\n```"), message("5", "```\nx\n```"));
+    let plain = message("6", "hi");
+    let event = "equicord:messages-response";
+    let mut expect = |body: Value, expected: Value| {
+        let next = reply(&mut rig, event, "/channels/1/messages?limit=50", body).unwrap();
+        let text = next.to_string().replace(r#","guild_id":"7""#, "");
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), expected);
+    };
+    expect(json!([before, plain]), json!([after, plain]));
+    expect(
+        json!({ "messages": [[before]], "total_results": 1 }),
+        json!({ "messages": [[after]], "total_results": 1 }),
+    );
+    expect(
+        json!({ "items": [{ "message": before }], "has_more": false }),
+        json!({ "items": [{ "message": after }], "has_more": false }),
+    );
+    assert_eq!(reply(&mut rig, event, "/channels/1/messages", json!([plain])), None);
+    plugins::unregister("Unindent");
+}
+
+#[test]
+fn a_message_dropped_from_history_stays_in_its_page_and_is_deleted_once_the_page_landed() {
+    let mut rig = Rig::new();
+    rig.load(
+        "Dropper",
+        "equicord.definePlugin({ rewriteHistory(message) { return message.content === 'spam' ? false : message.guild_id === '7' ? { ...message, content: 'seen' } : undefined; } });",
+    );
+    let page = json!([
+        { "id": "5", "channel_id": "1", "content": "spam", "author": { "id": "9" } },
+        { "id": "6", "channel_id": "1", "content": "ham", "author": { "id": "9" } },
+    ]);
+    let next = reply(
+        &mut rig,
+        "equicord:messages-response",
+        "/guilds/7/messages/search",
+        page,
+    )
+    .unwrap();
+    assert_eq!(next.as_array().unwrap().len(), 2);
+    assert_eq!(next[0]["content"], "spam");
+    assert_eq!(next[1]["content"], "seen");
+    crate::api::gateway::enable_local();
+    rig.after("equicord:messages-loaded", r#"{"channelId":"1"}"#);
+    let mut deleted = Vec::new();
+    while let Some(frame) = crate::api::gateway::next_local_frame() {
+        deleted.push(String::from_utf8_lossy(&frame.bytes).into_owned());
+    }
+    crate::api::gateway::disable_local();
+    assert_eq!(deleted.len(), 1);
+    assert!(
+        deleted[0].contains("MESSAGE_DELETE") && deleted[0].contains(r#""id":"5""#),
+        "{deleted:?}"
+    );
+}
+
+#[test]
+fn fake_profile_themes_decodes_colors_hidden_in_a_bio() {
+    let mut rig = Rig::new();
+    rig.builtin("FakeProfileThemes");
+    let hidden: String = "[#ff0000,#00ff00]"
+        .chars()
+        .map(|c| char::from_u32(c as u32 + 0xe0000).unwrap())
+        .collect();
+    let event = "equicord:profile-response";
+    let body =
+        json!({ "user": { "id": "2" }, "user_profile": { "bio": format!("hello {hidden}"), "theme_colors": null } });
+    let next = reply(&mut rig, event, "/users/2/profile", body).unwrap();
+    assert_eq!(next["user_profile"]["theme_colors"], json!([0xff0000, 0x00ff00]));
+    assert_eq!(next["premium_type"], 2);
+    let nitro = json!({ "user": { "id": "2" }, "user_profile": { "bio": hidden, "theme_colors": [1, 2] } });
+    assert_eq!(reply(&mut rig, event, "/users/2/profile", nitro), None);
+    let plain = json!({ "user": { "id": "2" }, "user_profile": { "bio": "hello" } });
+    assert_eq!(reply(&mut rig, event, "/users/2/profile", plain), None);
+    plugins::unregister("FakeProfileThemes");
+}
+
+#[test]
+fn no_profile_themes_strips_the_profile_reply() {
+    let mut rig = Rig::new();
+    rig.builtin("NoProfileThemes");
+    let body = json!({ "user": { "id": "2" }, "user_profile": { "bio": "hi", "theme_colors": [1, 2] } });
+    let next = reply(&mut rig, "equicord:profile-response", "/users/2/profile", body).unwrap();
+    assert_eq!(next["user_profile"], json!({ "bio": "hi" }));
+    plugins::unregister("NoProfileThemes");
 }
 
 #[test]
@@ -3217,7 +3328,7 @@ fn gateway_before_ready_stays_under_budget_with_all_plugins_enabled() {
     );
 
     // Guard against hitting the 100ms BEFORE_LIMIT in release builds (debug builds are slower, so warn if > 80ms).
-    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap_or_default();
+    let log = std::fs::read_to_string(rig.home.join("okcord.log")).unwrap_or_default();
     assert!(
         !log.contains("took too long"),
         "plugin timed out on large READY:\n{log}"
@@ -3765,11 +3876,14 @@ fn clean_channel_name_one_ping_per_dm_and_voice_join_messages() {
         rig.before("MESSAGE_CREATE", &dm_msg("m1")),
         Some(Verdict::Pass)
     ));
-    // 2nd unread DM gets SILENT_FLAG (4096)
-    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &dm_msg("m2")) else {
-        panic!("expected OnePingPerDM silent flag");
-    };
-    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["flags"], 4096);
+    // The 2nd unread DM stays as it is and only loses its sound, which the audio processor drops.
+    let muted = |rig: &mut Rig| ask_off_thread(rig, "message1", 0.4).is_some_and(|sound| sound.volume == 0.0);
+    assert!(!muted(&mut rig));
+    assert!(matches!(
+        rig.before("MESSAGE_CREATE", &dm_msg("m2")),
+        Some(Verdict::Pass)
+    ));
+    assert!(muted(&mut rig));
     // MESSAGE_ACK resets unread state -> next DM passes normally again
     rig.after("MESSAGE_ACK", r#"{"channel_id":"dm1"}"#);
     assert!(matches!(
@@ -3777,10 +3891,9 @@ fn clean_channel_name_one_ping_per_dm_and_voice_join_messages() {
         Some(Verdict::Pass)
     ));
     // Another repeat gets silenced, then REST ack resets it
-    assert!(matches!(
-        rig.before("MESSAGE_CREATE", &dm_msg("m4")),
-        Some(Verdict::Replace(_))
-    ));
+    assert!(!muted(&mut rig));
+    let _ = rig.before("MESSAGE_CREATE", &dm_msg("m4"));
+    assert!(muted(&mut rig));
     let ack = json!({ "method": "POST", "url": "/channels/dm1/messages/m4/ack", "body": {} }).to_string();
     let _ = rig.before("equicord:rest-before", &ack);
     // Numeric channel IDs match REST ack regex; verify numeric channel too
@@ -3792,16 +3905,16 @@ fn clean_channel_name_one_ping_per_dm_and_voice_join_messages() {
         rig.before("MESSAGE_CREATE", &num_dm("10")),
         Some(Verdict::Pass)
     ));
-    assert!(matches!(
-        rig.before("MESSAGE_CREATE", &num_dm("11")),
-        Some(Verdict::Replace(_))
-    ));
+    assert!(!muted(&mut rig));
+    let _ = rig.before("MESSAGE_CREATE", &num_dm("11"));
+    assert!(muted(&mut rig));
     let num_ack = json!({ "method": "POST", "url": "/channels/999/messages/11/ack", "body": {} }).to_string();
     let _ = rig.before("equicord:rest-before", &num_ack);
     assert!(matches!(
         rig.before("MESSAGE_CREATE", &num_dm("12")),
         Some(Verdict::Pass)
     ));
+    assert!(!muted(&mut rig));
     plugins::unregister("OnePingPerDM");
 
     // VoiceJoinMessages
@@ -4327,7 +4440,7 @@ fn message_fetch_timer_in_role_save_favorite_gifs_and_song_link() {
     );
     assert_eq!(
         crate::plugin_api::frecency::current(),
-        r#"{"favoriteGifs":{"gifs":{},"hideTooltip":false}}"#
+        r#"{"favoriteGifs":{"gifs":{},"hideTooltip":false},"favoriteEmojis":[]}"#
     );
     plugins::unregister("TestFrecency");
     plugins::unregister("SaveFavoriteGIFs");
@@ -4434,10 +4547,9 @@ fn invisible_chat_fake_nitro_message_link_embeds_valid_user_valid_reply_and_show
 
     // FakeNitro: rewrites external & animated emojis on send, stickers on REST POST
     rig.builtin("FakeNitro");
-    rig.after(
-        "READY",
-        r#"{"user":{"id":"100","premium_type":0},"guilds":[{"id":"g1","channels":[{"id":"1"}],"emojis":[{"id":"111","name":"local"}],"stickers":[{"id":"999","name":"Wave"}]},{"id":"g2","stickers":[{"id":"888","name":"External"}]}]}"#,
-    );
+    let ready = r#"{"user":{"id":"100","premium_type":0},"guilds":[{"id":"g1","channels":[{"id":"1"}],"emojis":[{"id":"111","name":"local"}],"stickers":[{"id":"999","name":"Wave"}]},{"id":"g2","stickers":[{"id":"888","name":"External"}]}]}"#;
+    let _ = rig.before("READY", ready);
+    rig.after("READY", ready);
     let sent = rig.send("hi <:local:111> <:ext:222> <a:spin:333>");
     assert!(sent.contains("<:local:111>"), "local static emoji kept: {sent}");
     assert!(
@@ -4695,10 +4807,9 @@ fn better_time_mention_client_side_block_hide_servers_whitelisted_emojis_and_url
     plugins::unregister("WhitelistedEmojis");
 
     rig.builtin("NoMaskedUrlPaste");
-    assert_eq!(
-        rig.send("[https://canary.discord.com/channels/1/2/3](https://canary.discord.com/channels/1/2/3)"),
-        "https://canary.discord.com/channels/1/2/3"
-    );
+    // Only a paste is undone, a masked link that was typed is meant.
+    let masked = "[https://canary.discord.com/channels/1/2/3](https://canary.discord.com/channels/1/2/3)";
+    assert_eq!(rig.send(masked), masked);
     plugins::unregister("NoMaskedUrlPaste");
 }
 
@@ -4936,7 +5047,7 @@ fn gateway_enrichment_batch3_latency_tidal_magnet_highlighter_universal_mention_
         let text = if path.starts_with("https://oembed.tidal.com/") {
             json!({ "title": "Midnight City", "author_name": "M83", "thumbnail_url": "https://resources.tidal.com/img.jpg" }).to_string()
         } else if path.starts_with("/invites/equicord") {
-            json!({ "code": "equicord", "guild": { "name": "Equicord" }, "inviter": { "id": "200", "username": "thororen" } }).to_string()
+            json!({ "code": "equicord", "guild": { "name": "Okcord" }, "inviter": { "id": "200", "username": "thororen" } }).to_string()
         } else {
             "{}".to_owned()
         };
@@ -4965,7 +5076,7 @@ fn gateway_enrichment_batch3_latency_tidal_magnet_highlighter_universal_mention_
     let invite = rig.message_accessory("BetterInvites", 101, 102, serde_json::from_str(&m).unwrap());
     assert_eq!(
         invite["children"][0]["children"][1]["text"],
-        "thororen invited you to Equicord"
+        "thororen invited you to Okcord"
     );
     plugins::unregister("TidalEmbeds");
     plugins::unregister("BetterInvites");
@@ -5014,8 +5125,8 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
     assert_eq!(v["user"]["theme_colors"], json!([1, 2]));
     assert!(v["users"][0].get("theme_colors").is_none());
     assert_eq!(v["relationships"].as_array().unwrap().len(), 2);
-    // Server emojis cleared
-    assert!(v["guilds"][0]["emojis"].as_array().unwrap().is_empty());
+    // NoServerEmojis only keeps them out of the suggestions
+    assert_eq!(v["guilds"][0]["emojis"][0]["name"], "pepe");
     // Hidden channel revealed + VAD deny cleared
     let hidden_ch = &v["guilds"][0]["channels"][0];
     assert_eq!(hidden_ch["name"], "🔒-mods");
@@ -5025,7 +5136,7 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
     // Forum defaults overridden
     assert_eq!(v["guilds"][0]["channels"][2]["default_forum_layout"], 2);
     assert_eq!(v["guilds"][0]["channels"][2]["default_sort_order"], 1);
-    // Role permissions granted USE_VAD + MODERATE_MEMBERS + MANAGE_GUILD
+    // Role permissions granted USE_VAD + MODERATE_MEMBERS. The paused invites come from the server tooltip hook.
     let perms: u64 = v["guilds"][0]["roles"][0]["permissions"]
         .as_str()
         .unwrap()
@@ -5033,7 +5144,7 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
         .unwrap();
     assert_ne!(perms & (1 << 25), 0);
     assert_ne!(perms & (1 << 40), 0);
-    assert_ne!(perms & (1 << 5), 0);
+    assert_eq!(perms & (1 << 5), 0);
 
     settings_model::put("plugins.OverrideForumDefaults.defaultLayout", json!(1));
     settings_model::put("plugins.OverrideForumDefaults.defaultSortOrder", json!(0));
@@ -5096,21 +5207,6 @@ fn batch4_gateway_rewriters_permissions_polls_pronouns_platforms_and_media() {
     assert_eq!(parsed["member"]["nick"], "Alex");
 
     rig.after("MESSAGE_CREATE", &out);
-    let decos = crate::plugin_api::extensions::list(Some("message_decoration"), Some("m_batch4"));
-    let label = |id: &str| {
-        decos
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|e| e["id"] == id)
-            .map(|e| e["meta"]["label"].clone())
-    };
-    assert!(
-        label("show-timeout-duration-m_batch4")
-            .and_then(|l| l.as_str().map(|l| l.ends_with(" timeout remaining")))
-            .unwrap_or(false)
-    );
-    assert_eq!(label("user-messages-pronouns-m_batch4"), Some(json!("they/them")));
     let decorations = || {
         let entries = crate::plugin_api::extensions::visible_for_slot("message_decoration");
         crate::plugin_api::message_accessories::resolve_nodes("message_decoration", 103, 104, entries)
@@ -5590,7 +5686,7 @@ fn shared_stores_commands_registry_and_send_bot_message_work_end_to_end() {
             "private_channels": [{ "id": "dm1", "type": 1, "recipients": [{ "id": "200", "username": "alice" }] }],
             "guilds": [{
                 "id": "g1",
-                "name": "Equicord Lab",
+                "name": "Okcord Lab",
                 "channels": [{ "id": "c1", "name": "general", "type": 0 }],
                 "voice_states": [{ "user_id": "200", "channel_id": "vc1", "self_mute": true }],
                 "presences": [{ "user": { "id": "200" }, "status": "online", "client_status": { "desktop": "online" } }]
@@ -5908,7 +6004,7 @@ fn outbound_gateway_intercept_rewrites_drops_and_observes_frames() {
                 },
                 PRESENCE_UPDATE(d) {
                     if (d.status === "invisible") return false;
-                    d.activities = [{ name: "Equicord Rust", type: 0 }];
+                    d.activities = [{ name: "Okcord Rust", type: 0 }];
                     return d;
                 },
                 4(d) {
@@ -5942,7 +6038,7 @@ fn outbound_gateway_intercept_rewrites_drops_and_observes_frames() {
         panic!("expected PRESENCE_UPDATE rewrite");
     };
     let pres_val: Value = serde_json::from_str(&pres_out).unwrap();
-    assert_eq!(pres_val["d"]["activities"][0]["name"], "Equicord Rust");
+    assert_eq!(pres_val["d"]["activities"][0]["name"], "Okcord Rust");
 
     let drop_pres =
         json!({ "op": 3, "name": "PRESENCE_UPDATE", "d": { "status": "invisible", "activities": [] } }).to_string();
@@ -6530,6 +6626,48 @@ fn message_accessory_factories_render_per_message_and_refresh_on_updater_calls()
 }
 
 #[test]
+fn pronouns_and_timeouts_are_drawn_on_messages_from_history() {
+    use crate::plugin_api::extensions::visible_for_slot;
+    use crate::plugin_api::message_accessories::{DECORATION, resolve_nodes};
+
+    const CHANNEL: u64 = 234567890123456789;
+    const MESSAGE: u64 = 123456789012345678;
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let message = json!({
+        "id": MESSAGE.to_string(), "channel_id": CHANNEL.to_string(), "guild_id": "7", "content": "one",
+        "author": { "id": "200", "username": "alex" },
+    });
+    crate::api::state::ingest("MESSAGE_CREATE", &message.to_string());
+    rig.builtin("UserMessagesPronouns");
+    rig.builtin("ShowTimeoutDuration");
+    rig.after(
+        "GUILD_MEMBER_UPDATE",
+        &json!({ "guild_id": "7", "user": { "id": "200" }, "pronouns": "They/Them", "communication_disabled_until": "2099-01-01T00:00:00Z" })
+            .to_string(),
+    );
+    let render = || resolve_nodes(DECORATION, CHANNEL, MESSAGE, visible_for_slot(DECORATION));
+    render();
+    rig.pump();
+    let texts: BTreeMap<String, String> = render()
+        .into_iter()
+        .map(|entry| {
+            (
+                entry.id,
+                entry.meta["node"]["text"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(texts["UserMessagesPronouns"], "\u{2022} they/them");
+    assert!(
+        texts["ShowTimeoutDuration"].ends_with(" timeout remaining"),
+        "{texts:?}"
+    );
+    plugins::unregister("UserMessagesPronouns");
+    plugins::unregister("ShowTimeoutDuration");
+}
+
+#[test]
 fn message_decoration_factories_get_author_props_and_stop_after_removal() {
     use crate::plugin_api::extensions::visible_for_slot;
     use crate::plugin_api::message_accessories::{DECORATION, resolve_nodes, resolve_nodes_with};
@@ -6885,7 +7023,7 @@ fn batch5_presence_and_rpc_plugins_intercept_and_send_outbound_frames() {
     let tree = rig.render_ui("CustomRPC", "config").expect("CustomRPC config UI");
     assert_valid_ui_node(&tree, "CustomRPC.config");
     rig.ui_action("CustomRPC", "config", "select-profile", Some("add"));
-    rig.ui_action("CustomRPC", "config", "field:appName", Some("Equicord"));
+    rig.ui_action("CustomRPC", "config", "field:appName", Some("Okcord"));
     let _ = crate::api::gateway::drain_queued_sends();
     rig.ui_action("CustomRPC", "config", "field:details", Some("Rust Port"));
     let queued = crate::api::gateway::drain_queued_sends();
@@ -6895,7 +7033,7 @@ fn batch5_presence_and_rpc_plugins_intercept_and_send_outbound_frames() {
     );
     let wire: Value = serde_json::from_str(&queued[0]).unwrap();
     assert_eq!(wire["op"], 3);
-    assert_eq!(wire["d"]["activities"][0]["name"], "Equicord");
+    assert_eq!(wire["d"]["activities"][0]["name"], "Okcord");
     assert_eq!(wire["d"]["activities"][0]["details"], "Rust Port");
 
     let pres_in =
@@ -6905,7 +7043,7 @@ fn batch5_presence_and_rpc_plugins_intercept_and_send_outbound_frames() {
     };
     assert_eq!(
         serde_json::from_str::<Value>(&pres_out).unwrap()["d"]["activities"][0]["name"],
-        "Equicord"
+        "Okcord"
     );
     rig.ui_action("CustomRPC", "config", "clear", None);
     let _ = crate::api::gateway::drain_queued_sends();
@@ -7992,7 +8130,7 @@ fn batch9_server_profile_tone_color_and_quote_plugins() {
         "private_channels": [{ "id": "gdm1", "type": 3, "name": "Squad", "recipients": [{ "id": "200", "username": "alice" }] }],
         "guilds": [{
             "id": "g1",
-            "name": "Equicord Lab",
+            "name": "Okcord Lab",
             "icon": "ico1",
             "member_count": 128,
             "channels": [
@@ -8195,14 +8333,12 @@ fn batch10_experiments_spotifycrack_tables_blur_and_quickreact_plugins() {
         "Spotify"
     );
 
+    // The native patch blurs the media, so a message keeps the names of its files
     let media =
         json!({ "channel_id": "c1", "attachments": [{ "filename": "photo.png" }, { "filename": "notes.txt" }] });
-    let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &media.to_string()) else {
-        panic!("expected blurred media");
-    };
-    let attachments = &serde_json::from_str::<Value>(&out).unwrap()["attachments"];
-    assert_eq!(attachments[0]["filename"], "SPOILER_photo.png");
-    assert_eq!(attachments[1]["filename"], "notes.txt");
+    if let Some(Verdict::Replace(out)) = rig.before("MESSAGE_CREATE", &media.to_string()) {
+        assert!(!out.contains("SPOILER_"), "{out}");
+    }
 
     rig.pump();
 
@@ -8469,6 +8605,7 @@ fn batch13_dev_banner_quickswitcher_home_typing_and_client_tweaks() {
 #[test]
 fn batch14_search_fix_toggle_video_theme_library_equissant_and_client_tweaks() {
     let mut rig = Rig::new();
+    plugins::natives::register("getDebugInfo", plugins::natives::get_debug_info);
     played();
 
     crate::api::state::reset();
@@ -8523,10 +8660,8 @@ fn batch14_search_fix_toggle_video_theme_library_equissant_and_client_tweaks() {
     assert_valid_ui_node(&tl_ui, "ThemeLibrary.buttons");
 
     let middle_up = json!({ "button": 1, "buttons": 0, "clientX": 10.0, "clientY": 20.0, "detail": 1 }).to_string();
-    assert!(matches!(
-        rig.before("equicord:mouseup", &middle_up),
-        Some(Verdict::Drop)
-    ));
+    let kept = matches!(rig.before("equicord:mouseup", &middle_up), Some(Verdict::Drop));
+    assert_eq!(kept, cfg!(target_os = "linux"), "only Linux pastes on a middle click");
     let left_up = json!({ "button": 0, "buttons": 0, "clientX": 10.0, "clientY": 20.0, "detail": 1 }).to_string();
     assert!(!matches!(rig.before("equicord:mouseup", &left_up), Some(Verdict::Drop)));
 
@@ -8989,7 +9124,7 @@ fn backend_user_settings_local_socket_and_debug_info() {
                 name: "UdpSmokeTester",
                 description: "Tests localSocket.sendUdp",
                 start() {{
-                    localSocket.sendUdp({udp_port}, {{ sourceApp: "Equicord", content: "hello VR!" }});
+                    localSocket.sendUdp({udp_port}, {{ sourceApp: "Okcord", content: "hello VR!" }});
                 }}
             }});
             "#
@@ -9000,7 +9135,7 @@ fn backend_user_settings_local_socket_and_debug_info() {
         .recv_from(&mut buf)
         .expect("localSocket should send localhost UDP datagram");
     let pkt: Value = serde_json::from_slice(&buf[..n]).expect("valid UDP JSON");
-    assert_eq!(pkt["sourceApp"], "Equicord");
+    assert_eq!(pkt["sourceApp"], "Okcord");
     assert_eq!(pkt["content"], "hello VR!");
 
     let xso_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind xsoverlay ws");
@@ -9054,7 +9189,7 @@ fn backend_user_settings_local_socket_and_debug_info() {
     let xso_pkt: Value = serde_json::from_str(&xso_payload).expect("valid XSOverlay WS JSON");
     assert_eq!(xso_pkt["command"], "SendNotification");
     let xso_inner: Value = serde_json::from_str(xso_pkt["jsonData"].as_str().unwrap()).expect("valid jsonData");
-    assert_eq!(xso_inner["sourceApp"], "Equicord");
+    assert_eq!(xso_inner["sourceApp"], "Okcord");
     assert_eq!(xso_inner["content"], "hello VR!");
     rig.disable("XSOverlay");
     settings_model::put("plugins.XSOverlay.webSocketPort", json!(42070));
@@ -9121,7 +9256,7 @@ fn backend_user_settings_local_socket_and_debug_info() {
     // 4. native.getDebugInfo()
     plugins::natives::register("getDebugInfo", plugins::natives::get_debug_info);
     let dbg = plugins::natives::call("getDebugInfo", &json!([])).expect("getDebugInfo");
-    assert!(dbg["summary"].as_str().unwrap().contains("Equicord"));
+    assert!(dbg["summary"].as_str().unwrap().contains("Okcord"));
     assert!(dbg["os"].is_string() && dbg["arch"].is_string());
 
     crate::api::state::reset();
@@ -10610,7 +10745,7 @@ fn a_push_takes_what_is_newer_and_sends_only_what_changed() {
     assert_eq!(rig.storage("TestPush")["out"], json!({ "got": "cloud" }));
     let sent = SENT.lock().unwrap();
     assert_eq!(*sent, [vec!["settings", "dataStore"], vec!["settings"]]);
-    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap();
+    let log = std::fs::read_to_string(rig.home.join("okcord.log")).unwrap();
     assert!(!log.contains("Sync failed"), "{log}");
 }
 
@@ -10655,6 +10790,8 @@ fn a_backend_that_only_answers_v1_is_used_as_v1() {
 #[test]
 fn cloud_calls_answer_the_plugin_when_they_end() {
     let mut rig = Rig::new();
+    // Turned on, or an earlier test decides what `integrated` reads.
+    settings_model::set("cloud.authenticated", true);
     crate::api::rest::set_test_mock(Some(|request: &Value| {
         let status = if request["path"] == "/users/@me" { 200 } else { 404 };
         Ok(crate::api::rest::Response {
@@ -10744,7 +10881,7 @@ fn a_pull_without_force_takes_only_what_is_new() {
         rig.storage("TestPull")["out"],
         json!({ "first": true, "again": false, "forced": true })
     );
-    let log = std::fs::read_to_string(rig.home.join("equicord.log")).unwrap();
+    let log = std::fs::read_to_string(rig.home.join("okcord.log")).unwrap();
     let toasts: Vec<&str> = log.lines().filter(|line| line.contains("notification[")).collect();
     assert_eq!(toasts.len(), 1, "{toasts:?}");
     assert!(toasts[0].contains("up to date"), "{toasts:?}");

@@ -153,7 +153,7 @@ fn parse_donors(bytes: &[u8], source: &Source) -> Option<HashMap<String, Vec<Pro
                         "iconSrc": icon,
                         "description": tooltip,
                         "name": tooltip,
-                        "infoLabel": if tooltip == "Equicord Translator" { "Equicord" } else { donor },
+                        "infoLabel": if tooltip == "Equicord Translator" { "Okcord" } else { donor },
                         "rarity": MYTHIC,
                         "position": START,
                         "source": format!("{prefix}_donor"),
@@ -400,7 +400,7 @@ pub fn for_profile(user: &str, guild: &str) -> Vec<ProfileBadge> {
                 value: json!({
                     "id": "user_plugin_contributor_badge",
                     "description": "User Plugin Contributor",
-                    "infoLabel": "Equicord",
+                    "infoLabel": "Okcord",
                     "rarity": MYTHIC,
                     "iconSrc": "https://cdn.discordapp.com/emojis/1419345679729295420.webp?size=128",
                     "largeIconSrc": "https://cdn.discordapp.com/emojis/1419345679729295420.webp?size=512",

@@ -416,6 +416,9 @@ fn record_channel(state: &mut ClientState, ch: &Value, guild_id: Option<&str>) {
     if let Some(gid) = resolved_guild {
         entry["guild_id"] = Value::String(gid.to_owned());
     }
+    if let Some(icon) = ch.get("icon").filter(|icon| icon.is_string()) {
+        entry["icon"] = icon.clone();
+    }
     let existing_ch: Option<Value> = state
         .channels
         .get(id)
@@ -627,6 +630,9 @@ fn record_voice_state(state: &mut ClientState, vs: &Value, guild_id: Option<&str
         if let Some(gid) = guild_id.or_else(|| vs.get("guild_id").and_then(Value::as_str)) {
             entry["guild_id"] = Value::String(gid.to_owned());
         }
+        if let Some(at) = vs.get("connected_at") {
+            entry["connected_at"] = at.clone();
+        }
         state
             .voice_states
             .insert(uid.to_owned(), (cid.to_owned(), compact(&entry)));
@@ -718,6 +724,9 @@ pub fn ingest(event: &str, data_json: &str) {
     };
     crate::plugin_api::user_settings::ingest(event, &data);
     crate::plugin_api::frecency::ingest(event, &data);
+    if event == "READY" {
+        crate::components::settings::tabs::startup_timings::record_ready(&data);
+    }
     if event == "READY"
         && let Some(map) = HYDRATED_CHANNELS.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
     {
@@ -2165,6 +2174,18 @@ pub fn activities(user_id: u64) -> Vec<Value> {
 
 pub fn is_guild_owner(guild_id: u64, user_id: u64) -> bool {
     with_state(|s| s.guild_owners.get(&guild_id) == Some(&user_id)).unwrap_or(false)
+}
+
+pub fn guild_has_feature(guild_id: u64, feature: &str) -> bool {
+    with_state(|s| {
+        let guild = s.guilds.get(&guild_id.to_string())?;
+        // Parsing a whole server takes a while, and most have no such text.
+        guild.contains(&format!("\"{feature}\"")).then_some(())?;
+        let guild: Value = serde_json::from_str(guild).ok()?;
+        Some(guild["features"].as_array()?.iter().any(|have| have == feature))
+    })
+    .flatten()
+    .unwrap_or(false)
 }
 
 #[cfg(test)]

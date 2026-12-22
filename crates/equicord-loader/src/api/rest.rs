@@ -21,6 +21,51 @@ type Done = Box<dyn FnOnce(Result<Response, String>) + Send>;
 pub use native::core;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use native::drop_future;
+
+// prelude.js puts this boundary between the parts of a form.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+const FORM: &str = "multipart/form-data; boundary=EquicordFormBoundary7MA4YWxkTrZu0gW";
+
+// The event a reply is offered to plugins under, None for the ones no plugin can rewrite.
+pub(crate) fn reply_event(method: &str, route: &str) -> Option<&'static str> {
+    let path = route.split('?').next().unwrap_or_default();
+    let mut parts = path.trim_start_matches('/').split('/');
+    let (owner, id, rest) = (parts.next()?, parts.next()?, parts.collect::<Vec<_>>());
+    match (method, owner, rest.as_slice()) {
+        ("GET", "channels", ["messages"] | ["pins"] | ["messages", "search" | "pins"] | ["threads", "search"])
+        | ("GET", "guilds", ["messages", "search"])
+        | ("POST", "guilds" | "users", ["messages", "search", "tabs"])
+        | ("POST", "channels", ["post-data"]) => Some("equicord:messages-response"),
+        ("GET", "users", ["mentions"]) if id == "@me" => Some("equicord:messages-response"),
+        ("GET", "users", ["profile"]) => Some("equicord:profile-response"),
+        ("GET" | "PATCH", "users", ["settings-proto", _]) if id == "@me" => Some("equicord:settings-response"),
+        _ => None,
+    }
+}
+
+// The reply body after the plugins listening to `event` had it, None when it stays as it is.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+fn rewritten(event: &str, method: &str, route: &str, status: u16, body: &[u8]) -> Option<Vec<u8>> {
+    const LARGEST: usize = 4 << 20;
+    if !(200..300).contains(&status) || body.len() > LARGEST || !matches!(body.first(), Some(b'{' | b'[')) {
+        return None;
+    }
+    let body = std::str::from_utf8(body).ok()?;
+    let data = format!(
+        r#"{{"method":"{method}","url":{},"status":{status},"body":{body}}}"#,
+        Value::from(route)
+    );
+    let Some(super::gateway::Verdict::Replace(next)) = super::gateway::local(event, data) else {
+        return None;
+    };
+    let next: BTreeMap<String, &serde_json::value::RawValue> = serde_json::from_str(&next).ok()?;
+    let next = next.get("body")?.get();
+    (next.starts_with(['{', '[']) && next != body).then(|| next.as_bytes().to_vec())
+}
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) use native::eq_call_fat;
+#[cfg(target_arch = "x86_64")]
+pub(crate) use native::wrap_reply;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub use native::{Layout, StaticBytesVtable, defaults, install, put_body, resolved, take_bytes};
 
@@ -122,7 +167,10 @@ fn fetch(request: &Value, body: Option<(Vec<u8>, &'static str)>, done: Done) {
     #[cfg(not(test))]
     {
         let request = request.clone();
-        super::fetch::dispatch(move || super::fetch::send(&request, body, super::fetch::Mode::External), done);
+        super::fetch::dispatch(
+            move || super::fetch::send(&request, body, super::fetch::Mode::External),
+            done,
+        );
     }
 }
 
@@ -563,6 +611,11 @@ mod native {
     }
 
     impl Native {
+        #[cfg(test)]
+        pub(crate) fn returns_bare_future(&self) -> bool {
+            self.send_vtable.is_some()
+        }
+
         pub(crate) fn layout(&self) -> Result<&Layout, LayoutError> {
             self.layout.as_ref().map_err(Clone::clone)
         }
@@ -621,7 +674,16 @@ mod native {
 
     #[cfg(all(target_arch = "x86_64", windows))]
     unsafe extern "C" {
-        fn eq_call_fat(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, target: usize, out: *mut [usize; 2]);
+        pub(crate) fn eq_call_fat(
+            a: usize,
+            b: usize,
+            c: usize,
+            d: usize,
+            e: usize,
+            f: usize,
+            target: usize,
+            out: *mut [usize; 2],
+        );
     }
 
     // Calls a six argument function that returns a fat pointer in rax:rdx.
@@ -1838,11 +1900,16 @@ mod native {
 
     // Bytes is {vtable, ptr, len, data}; its vtable drop is at +0x20.
     pub unsafe fn take_bytes(bytes: *mut u64) -> String {
+        let (ptr, len) = (*bytes.add(1) as *const u8, *bytes.add(2) as usize);
+        let text = String::from_utf8_lossy(std::slice::from_raw_parts(ptr, len)).into_owned();
+        drop_bytes(bytes);
+        text
+    }
+
+    unsafe fn drop_bytes(bytes: *mut u64) {
         let [vtable, ptr, len, data] = [*bytes, *bytes.add(1), *bytes.add(2), *bytes.add(3)].map(|word| word as usize);
-        let text = String::from_utf8_lossy(std::slice::from_raw_parts(ptr as *const u8, len)).into_owned();
         let drop: extern "C-unwind" fn(usize, usize, usize) = std::mem::transmute(*((vtable + 0x20) as *const usize));
         drop(data, ptr, len);
-        text
     }
 
     // send_bytes output: -1 Ok with the Bytes and status at the reply offsets, else an Error.
@@ -1906,6 +1973,115 @@ mod native {
         }
     }
 
+    thread_local! {
+        static OWN_REQUEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    // Held while a plugin's own request goes through send_bytes, whose reply plugins must not rewrite.
+    struct OwnRequest;
+
+    impl OwnRequest {
+        fn new() -> OwnRequest {
+            OWN_REQUEST.set(true);
+            OwnRequest
+        }
+    }
+
+    impl Drop for OwnRequest {
+        fn drop(&mut self) {
+            OWN_REQUEST.set(false);
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    struct Reply {
+        inner: Option<[usize; 2]>,
+        event: &'static str,
+        method: &'static str,
+        route: String,
+    }
+
+    // Box<dyn Future> for send_bytes. Size 0 so Phoenix never frees our memory.
+    #[cfg(target_arch = "x86_64")]
+    #[repr(C)]
+    struct ReplyVtable {
+        drop: unsafe extern "C-unwind" fn(*mut Reply),
+        size: usize,
+        align: usize,
+        poll: unsafe extern "C-unwind" fn(*mut u64, *mut Reply, usize) -> *mut u64,
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    static REPLY_VTABLE: ReplyVtable = ReplyVtable {
+        drop: drop_reply,
+        size: 0,
+        align: 8,
+        poll: poll_reply,
+    };
+
+    // Wraps the future send_bytes made for Phoenix, so plugins see the reply before Phoenix decodes it.
+    // Builds whose send_bytes returns the bare future poll it without its vtable, so there it stays unwrapped.
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn wrap_reply(method: &'static str, route: &str, future: [usize; 2]) -> [usize; 2] {
+        let Some(event) = super::reply_event(method, route) else {
+            return future;
+        };
+        let wrappable = matches!(NATIVE.get(), Some(Ok(native)) if native.send_vtable.is_none());
+        if !wrappable || OWN_REQUEST.get() || !crate::api::gateway::has_before(event) {
+            return future;
+        }
+        let reply = Reply {
+            inner: Some(future),
+            event,
+            method,
+            route: route.to_owned(),
+        };
+        [
+            Box::into_raw(Box::new(reply)) as usize,
+            &raw const REPLY_VTABLE as usize,
+        ]
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe extern "C-unwind" fn drop_reply(data: *mut Reply) {
+        let mut reply = Box::from_raw(data);
+        drop_future(&mut reply.inner);
+    }
+
+    // SAFETY: Phoenix polls its Box<dyn Future> with an output slot, the data word and the context.
+    #[cfg(target_arch = "x86_64")]
+    unsafe extern "C-unwind" fn poll_reply(out: *mut u64, data: *mut Reply, cx: usize) -> *mut u64 {
+        let reply = &*data;
+        let Some([inner, vtable]) = reply.inner else { return out };
+        let poll: extern "C-unwind" fn(*mut u64, usize, usize) =
+            std::mem::transmute(*((vtable + 0x18) as *const usize));
+        poll(out, inner, cx);
+        if *out == OK
+            && let Some(Ok(native)) = NATIVE.get()
+        {
+            rewrite_reply(native.reply, native.static_bytes, out, reply);
+        }
+        out
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    unsafe fn rewrite_reply(field: ReplyField, static_bytes: StaticBytesVtable, out: *mut u64, reply: &Reply) {
+        let status = *out.cast::<u8>().add(field.status).cast::<u16>();
+        let bytes = out.add(field.bytes / 8);
+        let (ptr, len) = (*bytes.add(1) as *const u8, *bytes.add(2) as usize);
+        if ptr.is_null() || len == 0 {
+            return;
+        }
+        let body = std::slice::from_raw_parts(ptr, len);
+        let next = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            super::rewritten(reply.event, reply.method, &reply.route, status, body)
+        }));
+        let Ok(Some(next)) = next else { return };
+        drop_bytes(bytes);
+        let words = SharedBody::new(next, static_bytes.body_vtable()).into_bytes().words();
+        std::ptr::copy_nonoverlapping(words.as_ptr(), bytes, words.len());
+    }
+
     // Runs a reply handler on Phoenix's executor. A panic in it ends there and
     // never unwinds into Phoenix.
     pub(super) fn settle(done: Option<Done>, result: Result<Response, String>) {
@@ -1927,6 +2103,7 @@ mod native {
                     settle(request.done.take(), Err("not signed in".to_owned()));
                     return 0;
                 }
+                let _own = OwnRequest::new();
                 let mut future = [0usize; 2];
                 let method = request.method.as_mut_ptr() as usize;
                 let route = request.route.as_ptr() as usize;
@@ -2106,7 +2283,13 @@ mod native {
 
         let mut content_type = "";
         let mut body = None;
-        if !request["body"].is_null() {
+        if let Some(form) = request["form"].as_str() {
+            content_type = super::FORM;
+            body = Some(SharedBody::new(
+                crate::bridge::b64_decode(form),
+                native.static_bytes.body_vtable(),
+            ));
+        } else if !request["body"].is_null() {
             content_type = "application/json";
             let bytes = request["body"].to_string().into_bytes();
             body = Some(SharedBody::new(bytes, native.static_bytes.body_vtable()));
@@ -2163,6 +2346,8 @@ mod native {
         use super::{
             Body, BodyVtable, HostBytesMut, HostVec, Layout, RawBytes, Request, SharedBody, body_vtable, drop_request,
         };
+        #[cfg(target_arch = "x86_64")]
+        use super::{OK, Reply, ReplyField, StaticBytesVtable, rewrite_reply};
 
         type CloneFn = unsafe extern "C" fn(*const usize, usize, usize) -> RawBytes;
         type DropFn = unsafe extern "C" fn(usize, usize, usize);
@@ -2365,6 +2550,67 @@ mod native {
             }
         }
 
+        #[cfg(target_arch = "x86_64")]
+        #[test]
+        fn a_reply_is_rewritten_in_place_and_its_old_body_dropped_once() {
+            // Not a real reply event, so no other test's handler is asked.
+            let event = "equicord:test-response";
+            let id = crate::api::gateway::before(crate::api::gateway::Owner::new(), event, |_, data| {
+                let mut data: serde_json::Value = serde_json::from_str(data).unwrap();
+                assert_eq!(data["url"], "/channels/1/messages?limit=50");
+                if data["body"][0]["content"] == "keep" {
+                    return crate::api::gateway::Verdict::Pass;
+                }
+                data["body"][0]["content"] = "after".into();
+                crate::api::gateway::Verdict::Replace(data.to_string())
+            });
+            let field = ReplyField {
+                bytes: 0x38,
+                status: 0x58,
+            };
+            let reply = Reply {
+                inner: None,
+                event,
+                method: "GET",
+                route: "/channels/1/messages?limit=50".to_owned(),
+            };
+            let phoenix: &'static [usize; 5] = Box::leak(Box::new([
+                0,
+                copy_into_vec as *const () as usize,
+                copy_into_mut as *const () as usize,
+                0,
+                0,
+            ]));
+            let static_bytes = StaticBytesVtable(phoenix.as_ptr() as usize);
+            for (status, text, expected) in [
+                (200u16, r#"[{"content":"before"}]"#, r#"[{"content":"after"}]"#),
+                (200, r#"[{"content":"keep"}]"#, r#"[{"content":"keep"}]"#),
+                (403, r#"[{"content":"before"}]"#, r#"[{"content":"before"}]"#),
+                (200, "not json", "not json"),
+            ] {
+                let (body, watch) = shared(text.as_bytes());
+                let mut out = [0u64; 16];
+                out[0] = OK;
+                out[7..11].copy_from_slice(&body.into_bytes().words());
+                // SAFETY: the slot holds a live Bytes and a status at the offsets in `field`.
+                let read_back = unsafe {
+                    out.as_mut_ptr()
+                        .cast::<u8>()
+                        .add(field.status)
+                        .cast::<u16>()
+                        .write(status);
+                    rewrite_reply(field, static_bytes, out.as_mut_ptr(), &reply);
+                    let [vtable, ptr, len, data] = [out[7], out[8], out[9], out[10]].map(|word| word as usize);
+                    RawBytes { vtable, ptr, len, data }
+                };
+                assert_eq!(String::from_utf8(read(read_back)).unwrap(), expected);
+                assert_eq!(watch.body.strong_count(), usize::from(text == expected));
+                phoenix_drop(read_back);
+                assert_eq!(watch.body.strong_count(), 0);
+            }
+            crate::api::gateway::remove(id);
+        }
+
         #[test]
         fn a_request_keeps_its_body_until_phoenix_drops_it_and_its_clones_are_gone() {
             static LAYOUT: OnceLock<Layout> = OnceLock::new();
@@ -2411,6 +2657,38 @@ mod native {
                 }
                 watch.holds(0, 1);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod reply_event_tests {
+    use super::reply_event;
+
+    #[test]
+    fn only_replies_with_messages_or_profiles_are_offered() {
+        let messages = Some("equicord:messages-response");
+        for (method, route, event) in [
+            ("GET", "/channels/1/messages?limit=50", messages),
+            ("GET", "/channels/1/messages/pins?limit=50", messages),
+            ("GET", "/guilds/1/messages/search?content=a", messages),
+            ("POST", "/guilds/1/messages/search/tabs", messages),
+            ("POST", "/users/@me/messages/search/tabs", messages),
+            ("GET", "/users/@me/mentions?limit=25", messages),
+            ("POST", "/channels/1/post-data", messages),
+            ("GET", "/users/2/profile?guild_id=1", Some("equicord:profile-response")),
+            (
+                "PATCH",
+                "/users/@me/settings-proto/1",
+                Some("equicord:settings-response"),
+            ),
+            ("POST", "/channels/1/messages", None),
+            ("PUT", "/channels/1/messages/pins/3", None),
+            ("GET", "/users/2/mentions", None),
+            ("GET", "/users/@me", None),
+            ("GET", "/", None),
+        ] {
+            assert_eq!(reply_event(method, route), event, "{method} {route}");
         }
     }
 }
@@ -2543,6 +2821,7 @@ mod tests {
             pins.pin("reply.status_offset", Offset(native.reply.status));
             if !image.arm64 {
                 assert_eq!(native.spawn_args, super::native::SpawnArgs::ZeroThenLocation);
+                assert!(!native.returns_bare_future(), "{variable}: replies cannot be rewritten");
             }
         }
     }

@@ -1289,7 +1289,7 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
         "modalOp",
         Function::new(ctx.clone(), move |op: String, payload: String| {
             let payload: Value = serde_json::from_str(&payload).unwrap_or_default();
-            let title = payload["title"].as_str().unwrap_or("Equicord").to_owned();
+            let title = payload["title"].as_str().unwrap_or("Okcord").to_owned();
             let body = payload["body"]
                 .as_str()
                 .or_else(|| payload["message"].as_str())
@@ -2463,9 +2463,19 @@ impl Engine {
 
     #[cfg(test)]
     pub fn fire_all_timers(&mut self) {
-        let pending: Vec<_> = std::mem::take(&mut *self.shared.timers.borrow_mut())
-            .into_iter()
-            .collect();
+        let pending = std::mem::take(&mut *self.shared.timers.borrow_mut());
+        self.fire_timers(pending);
+    }
+
+    #[cfg(test)]
+    pub fn fire_due_timers(&mut self) {
+        let later = self.shared.timers.borrow_mut().split_off(&(Instant::now(), u32::MAX));
+        let due = std::mem::replace(&mut *self.shared.timers.borrow_mut(), later);
+        self.fire_timers(due);
+    }
+
+    #[cfg(test)]
+    fn fire_timers(&mut self, pending: BTreeMap<(Instant, u32), String>) {
         for ((_, id), name) in pending {
             if let Some(index) = self
                 .loaded

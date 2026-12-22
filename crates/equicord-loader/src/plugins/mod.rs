@@ -14,6 +14,8 @@ pub mod equicord_toolbox;
 pub mod natives;
 pub mod notrack;
 pub mod settings;
+#[cfg(windows)]
+pub mod voices;
 
 use std::sync::RwLock;
 

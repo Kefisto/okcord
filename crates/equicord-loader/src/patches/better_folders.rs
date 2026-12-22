@@ -364,6 +364,128 @@ pub fn locate_better_folders(image: &Image) -> Result<BetterFoldersTargets, Stri
     })
 }
 
+// A channel selection carries the client, so the folders follow the server it went to right after it.
+#[cfg(target_arch = "x86_64")]
+mod follow {
+    use std::collections::HashMap;
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::{LazyLock, PoisonError, RwLock};
+
+    use serde_json::Value;
+
+    use crate::api::{settings_model, state};
+    use crate::patches::locate::x86_entry;
+    use crate::patches::open_channel;
+    use crate::plugins::natives;
+    use crate::utils::hook::Hook;
+    use crate::utils::image::Image;
+
+    const SELECT_ARGUMENTS: usize = 6;
+    // Direct messages, which are in no server.
+    const HOME: u64 = 0;
+
+    static SELECT_TRAMP: AtomicUsize = AtomicUsize::new(0);
+    static SELECTED: AtomicU64 = AtomicU64::new(u64::MAX);
+    static FOLDERS: LazyLock<RwLock<HashMap<u64, u64>>> = LazyLock::new(RwLock::default);
+
+    #[derive(Debug, PartialEq)]
+    pub(super) enum Step {
+        Nothing,
+        CloseAll,
+        Expand(u64, bool),
+    }
+
+    /// What Vencord's BetterFolders does when the selected server changes, from its settings.
+    pub(super) fn step(guild: u64, folder: Option<u64>, on: impl Fn(&str) -> bool) -> Step {
+        match folder {
+            _ if guild == HOME && on("closeAllHomeButton") => Step::CloseAll,
+            Some(folder) if on("closeServerFolder") => Step::Expand(folder, false),
+            Some(folder) if on("forceOpen") => Step::Expand(folder, true),
+            None if on("closeAllFolders") => Step::CloseAll,
+            _ => Step::Nothing,
+        }
+    }
+
+    extern "C-unwind" fn select_detour(
+        client: *mut c_void,
+        channel: u64,
+        a: usize,
+        b: usize,
+        c: usize,
+        d: usize,
+    ) -> usize {
+        // SAFETY: set before the entry is patched.
+        let original: extern "C-unwind" fn(*mut c_void, u64, usize, usize, usize, usize) -> usize =
+            unsafe { std::mem::transmute(SELECT_TRAMP.load(Ordering::Acquire)) };
+        let ret = original(client, channel, a, b, c, d);
+        let guild = state::channel_guild_id(channel).unwrap_or(HOME);
+        if SELECTED.swap(guild, Ordering::AcqRel) == guild
+            || !settings_model::get_or("plugins.BetterFolders.enabled", false)
+        {
+            return ret;
+        }
+        let folder = FOLDERS
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&guild)
+            .copied();
+        let on = |setting: &str| settings_model::get_or(&format!("plugins.BetterFolders.{setting}"), false);
+        match step(guild, folder, on) {
+            Step::Nothing => return ret,
+            Step::CloseAll => super::collapse_all(client),
+            Step::Expand(folder, expanded) => {
+                super::set_guild_folder_expanded_detour(client, folder, expanded.into());
+            }
+        }
+        crate::components::gpui::redraw_workspace();
+        ret
+    }
+
+    fn set_folders(args: &Value) -> Result<Value, String> {
+        let folders = args[0].as_object().ok_or("setGuildFolders expects an object")?;
+        let id = |id: &str| {
+            id.parse::<u64>()
+                .map_err(|_| format!("setGuildFolders: {id} is not an id"))
+        };
+        let folders = folders
+            .iter()
+            .map(|(guild, folder)| Ok((id(guild)?, id(folder.as_str().unwrap_or_default())?)))
+            .collect::<Result<_, String>>()?;
+        *FOLDERS.write().unwrap_or_else(PoisonError::into_inner) = folders;
+        Ok(Value::Null)
+    }
+
+    pub(super) fn locate(image: &Image) -> Result<usize, String> {
+        x86_entry(image, open_channel::locate_select(image)?, SELECT_ARGUMENTS)
+    }
+
+    pub(super) fn install(image: &Image) -> String {
+        // SAFETY: the op takes the six arguments the detour passes on.
+        let hooked = locate(image).and_then(|select| {
+            let hook = unsafe { Hook::install(select, select_detour as *const () as usize, &SELECT_TRAMP) }?;
+            std::mem::forget(hook);
+            Ok(select)
+        });
+        match hooked {
+            Ok(select) => {
+                natives::register("setGuildFolders", set_folders);
+                format!("channel selection at {:#x}", select - image.base)
+            }
+            Err(err) => format!("folders do not follow the server ({err})"),
+        }
+    }
+}
+
+fn collapse_all(client: *mut c_void) {
+    let collapse = COLLAPSE_ALL_FOLDERS_FN.load(Ordering::Acquire);
+    if collapse != 0 && !client.is_null() {
+        // SAFETY: found from the folder click logger, it takes only the client.
+        let collapse: extern "C" fn(*mut c_void) = unsafe { std::mem::transmute(collapse) };
+        collapse(client);
+    }
+}
+
 fn better_folders_close_others() -> bool {
     settings_model::get_or("plugins.BetterFolders.enabled", false)
         && settings_model::get_or("plugins.BetterFolders.closeOthers", false)
@@ -371,11 +493,7 @@ fn better_folders_close_others() -> bool {
 
 extern "C" fn toggle_guild_folder_detour(client: *mut c_void, folder_id: u64, was_expanded: u8) -> u8 {
     if was_expanded == 0 && !client.is_null() && better_folders_close_others() {
-        let collapse = COLLAPSE_ALL_FOLDERS_FN.load(Ordering::Acquire);
-        if collapse != 0 {
-            let f: extern "C" fn(*mut c_void) = unsafe { std::mem::transmute(collapse) };
-            f(client);
-        }
+        collapse_all(client);
     }
     let orig = TOGGLE_FOLDER_TRAMP.load(Ordering::Acquire);
     let f: extern "C" fn(*mut c_void, u64, u8) -> u8 = unsafe { std::mem::transmute(orig) };
@@ -384,11 +502,7 @@ extern "C" fn toggle_guild_folder_detour(client: *mut c_void, folder_id: u64, wa
 
 extern "C" fn set_guild_folder_expanded_detour(client: *mut c_void, folder_id: u64, expanded: u8) {
     if expanded != 0 && !client.is_null() && better_folders_close_others() {
-        let collapse = COLLAPSE_ALL_FOLDERS_FN.load(Ordering::Acquire);
-        if collapse != 0 {
-            let f: extern "C" fn(*mut c_void) = unsafe { std::mem::transmute(collapse) };
-            f(client);
-        }
+        collapse_all(client);
     }
     let orig = SET_FOLDER_EXP_TRAMP.load(Ordering::Acquire);
     let f: extern "C" fn(*mut c_void, u64, u8) = unsafe { std::mem::transmute(orig) };
@@ -454,10 +568,11 @@ pub fn install(image: &Image) -> String {
                     ])
                 } {
                     Ok(()) => format!(
-                        "BetterFolders: hooked toggle at {:#x}, set_expanded at {:#x} (collapse_all={:#x})",
+                        "BetterFolders: hooked toggle at {:#x}, set_expanded at {:#x} (collapse_all={:#x}), {}",
                         t.toggle_guild_folder - image.base,
                         t.set_guild_folder_expanded - image.base,
                         t.collapse_all_guild_folders - image.base,
+                        follow::install(image),
                     ),
                     Err((idx, e)) => format!("BetterFolders: hook {idx} failed: {e}"),
                 }
@@ -471,6 +586,22 @@ pub fn install(image: &Image) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn folders_follow_the_selected_server_as_the_settings_say() {
+        use super::follow::{Step, step};
+        let with = |names: &'static [&'static str]| move |name: &str| names.contains(&name);
+        assert_eq!(step(0, None, with(&["closeAllHomeButton"])), Step::CloseAll);
+        assert_eq!(step(0, None, with(&["closeServerFolder", "forceOpen"])), Step::Nothing);
+        assert_eq!(step(1, None, with(&["closeAllFolders"])), Step::CloseAll);
+        assert_eq!(step(1, Some(5), with(&["closeAllFolders"])), Step::Nothing);
+        assert_eq!(step(1, Some(5), with(&["forceOpen"])), Step::Expand(5, true));
+        assert_eq!(
+            step(1, Some(5), with(&["forceOpen", "closeServerFolder"])),
+            Step::Expand(5, false)
+        );
+    }
 
     #[test]
     fn locates_the_x86_sites() {
@@ -494,6 +625,11 @@ mod tests {
             pins.pin("toggle", folders.map(|t| at(t.toggle_guild_folder)));
             pins.pin("set_expanded", folders.map(|t| at(t.set_guild_folder_expanded)));
             pins.pin("collapse_all", folders.map(|t| at(t.collapse_all_guild_folders)));
+            #[cfg(target_arch = "x86_64")]
+            if variable != "EQUICORD_TEST_MACHO" {
+                let select = super::follow::locate(&image).unwrap_or_else(|error| panic!("{variable}: {error}"));
+                pins.pin("select", at(select));
+            }
         }
     }
 

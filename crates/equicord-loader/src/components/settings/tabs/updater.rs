@@ -19,19 +19,19 @@ use crate::log;
 use crate::patches::relaunch;
 use crate::plugin_api::notifications;
 
-const REPO: &str = "Equicord/Equicord-2";
+const REPO: &str = "Kefisto/okcord";
 const HASH: &str = env!("EQUICORD_GIT_HASH");
-const BUILD_URL: &str = concat!(
-    "https://github.com/Equicord/Equicord-2/commit/",
-    env!("EQUICORD_GIT_HASH")
-);
+// REPO's releases are upstream's, installing one would replace this fork. Point REPO at the fork's own
+// repository before turning this on.
+const HAS_RELEASES: bool = false;
+const BUILD_URL: &str = concat!("https://github.com/Kefisto/okcord/commit/", env!("EQUICORD_GIT_HASH"));
 const SOURCE: &str = env!("EQUICORD_SOURCE_DIR");
 #[cfg(windows)]
-const ASSET: &str = "equicord.dll";
+const ASSET: &str = "okcord.dll";
 #[cfg(target_os = "macos")]
-const ASSET: &str = "libequicord.dylib";
+const ASSET: &str = "libokcord.dylib";
 #[cfg(target_os = "linux")]
-const ASSET: &str = "libequicord.so";
+const ASSET: &str = "libokcord.so";
 #[cfg(windows)]
 const MAGIC: &[u8] = b"MZ";
 #[cfg(target_os = "linux")]
@@ -72,6 +72,14 @@ enum State {
 static STATE: Mutex<State> = Mutex::new(State::Idle);
 static AUTO: AtomicBool = AtomicBool::new(false);
 
+/// Whether the last check found a newer version that is not installed yet.
+pub(crate) fn is_outdated() -> bool {
+    matches!(
+        *STATE.lock().unwrap_or_else(|err| err.into_inner()),
+        State::Outdated(..) | State::Updating(_)
+    )
+}
+
 #[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -101,7 +109,7 @@ fn set(state: State) {
     };
     *STATE.lock().unwrap_or_else(|err| err.into_inner()) = state;
     if notify && settings_model::get("autoUpdateNotification") {
-        notifications::show("Equicord has been updated!");
+        notifications::show("Okcord has been updated!");
     }
 }
 
@@ -121,7 +129,7 @@ pub(crate) fn module() -> Result<PathBuf, &'static str> {
     };
     match len {
         1..1024 => Ok(PathBuf::from(OsString::from_wide(&name[..len]))),
-        _ => Err("Could not find the loaded equicord.dll."),
+        _ => Err("Could not find the loaded okcord.dll."),
     }
 }
 
@@ -145,9 +153,9 @@ pub(crate) fn module() -> Result<PathBuf, &'static str> {
     file.map(|file| PathBuf::from(OsString::from_vec(file)))
         .filter(|path| path.is_absolute())
         .ok_or(if cfg!(target_os = "macos") {
-            "Could not find the loaded libequicord.dylib."
+            "Could not find the loaded libokcord.dylib."
         } else {
-            "Could not find the loaded libequicord.so."
+            "Could not find the loaded libokcord.so."
         })
 }
 
@@ -241,7 +249,7 @@ fn finish(state: State) {
         update();
     } else {
         AUTO.store(false, Ordering::Relaxed);
-        notifications::show("A new version of Equicord is available!");
+        notifications::show("A new version of Okcord is available!");
     }
 }
 
@@ -291,6 +299,9 @@ fn check() {
         });
         return;
     }
+    if !HAS_RELEASES {
+        return finish(State::Failed("This build has no releases to update from yet.".into()));
+    }
     if HASH.is_empty() {
         return finish(State::Failed("This build has no commit hash.".into()));
     }
@@ -299,7 +310,7 @@ fn check() {
         "path": format!("https://api.github.com/repos/{REPO}/releases/latest"),
         "headers": {
             "Accept": "application/vnd.github+json",
-            "User-Agent": "Equicord/2.0",
+            "User-Agent": "Okcord/2.0",
         },
     });
     rest::public_get(request, |result| {
@@ -332,7 +343,7 @@ fn check() {
             "path": format!("https://api.github.com/repos/{REPO}/compare/{HASH}...{tag}"),
             "headers": {
                 "Accept": "application/vnd.github+json",
-                "User-Agent": "Equicord/2.0",
+                "User-Agent": "Okcord/2.0",
             },
         });
         rest::public_get(request, move |result| {
@@ -546,7 +557,7 @@ pub fn render(g: &Gpui) -> Div {
         g.stack(16.0),
         g.heading(
             SharedString::new("Update Preferences"),
-            SharedString::new("Control how Equicord keeps itself up to date. You can choose to update automatically in the background or be notified when new updates are available."),
+            SharedString::new("Control how Okcord keeps itself up to date. You can choose to update automatically in the background or be notified when new updates are available."),
         ),
     );
     let page = g.child(
@@ -555,9 +566,9 @@ pub fn render(g: &Gpui) -> Div {
             "autoUpdate",
             "Automatically update",
             if cfg!(feature = "dev") {
-                "When enabled, Equicord checks for new commits when Discord starts. Dev builds are never rebuilt automatically."
+                "When enabled, Okcord checks for new commits when Discord starts. Dev builds are never rebuilt automatically."
             } else {
-                "When enabled, Equicord will automatically download and install updates in the background without asking for confirmation. You'll need to restart Discord to apply the changes."
+                "When enabled, Okcord will automatically download and install updates in the background without asking for confirmation. You'll need to restart Discord to apply the changes."
             },
             settings_model::get("autoUpdate"),
             settings_model::set,
@@ -568,7 +579,7 @@ pub fn render(g: &Gpui) -> Div {
         g.switch_with(
             "autoUpdateNotification",
             "Get notified when an automatic update completes",
-            "Receive a notification when Equicord finishes downloading an update in the background, so you know when to restart Discord.",
+            "Receive a notification when Okcord finishes downloading an update in the background, so you know when to restart Discord.",
             settings_model::get("autoUpdateNotification"),
             !settings_model::get("autoUpdate"),
             settings_model::set,
@@ -591,9 +602,9 @@ pub fn render(g: &Gpui) -> Div {
         g.heading(
             SharedString::new("Repository"),
             SharedString::new(if cfg!(feature = "dev") {
-                "This is the source checkout Equicord rebuilds from."
+                "This is the source checkout Okcord rebuilds from."
             } else {
-                "This is the GitHub repository where Equicord fetches updates from."
+                "This is the GitHub repository where Okcord fetches updates from."
             }),
         ),
     );
@@ -606,7 +617,7 @@ pub fn render(g: &Gpui) -> Div {
     let state = STATE.lock().unwrap_or_else(|err| err.into_inner()).clone();
     let status = match &state {
         State::Idle | State::Checking => "Checking for updates...",
-        State::UpToDate => "You're running the latest version of Equicord.",
+        State::UpToDate => "You're running the latest version of Okcord.",
         State::Newer(_) => {
             "Your local copy has more recent commits than the remote repository. This usually happens when you've made local changes. Please stash or reset them before updating."
         }

@@ -5,7 +5,7 @@ use std::process::Command;
 
 use super::Patched;
 
-const INSTALL_NAME: &str = "@executable_path/../Frameworks/libequicord.dylib";
+const INSTALL_NAME: &str = "@executable_path/../Frameworks/libokcord.dylib";
 const EXE_MAX: u64 = 1 << 30;
 const CODESIGN: &str = "/usr/bin/codesign";
 const LC_SEGMENT: u32 = 0x1;
@@ -230,7 +230,7 @@ pub fn patch(lib: &Path, exe: &Path) -> Result<Patched, String> {
         .args(["-d", "--entitlements", "-", "--xml"])
         .arg(if orig.is_file() { orig.as_path() } else { exe }))?;
 
-    let dylib = contents.join("Frameworks/libequicord.dylib");
+    let dylib = contents.join("Frameworks/libokcord.dylib");
     std::fs::create_dir_all(contents.join("Frameworks"))
         .and_then(|()| std::fs::copy(lib, &dylib))
         .map_err(|err| format!("could not copy {} to {}: {err}", lib.display(), dylib.display()))?;
@@ -326,7 +326,7 @@ mod tests {
             [read(&data, 184), read(&data, 188), read(&data, 192), read(&data, 196)],
             [0xc, 80, 24, 2]
         );
-        assert_eq!(&data[208..256], b"@executable_path/../Frameworks/libequicord.dylib");
+        assert_eq!(&data[208..256], b"@executable_path/../Frameworks/libokcord.dylib");
         assert!(data[256..264].iter().all(|&b| b == 0));
     }
 

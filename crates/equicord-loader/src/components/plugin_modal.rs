@@ -13,12 +13,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use super::gpui::{
-    Div, Gpui, MODAL_SIZE_LG, MODAL_SIZE_MD, MODAL_SIZE_SM, MODAL_SIZE_XL, Places, SharedString, close_view_modal,
-    forget_text_inputs, interned_placeholder, open_custom_view_modal, redraw_view, set_view_modal_meta, slider_value,
+    Choice, Div, Gpui, MODAL_SIZE_LG, MODAL_SIZE_MD, MODAL_SIZE_SM, MODAL_SIZE_XL, Places, SharedString,
+    close_view_modal, forget_text_inputs, interned_placeholder, open_custom_view_modal, redraw_view,
+    set_view_modal_meta, slider_value,
 };
 
 const MODAL_PLACE_PREFIX: &str = "modal\x1f";
-const MOST_PLACES: usize = 256;
+const MOST_PLACES: usize = 1024;
 const CLOSE_ACTION: &str = "__eq_close__";
 const CONFIRM_ACTION: &str = "__eq_confirm__";
 const CLOSE_PLACE: &str = "modal\x1fclose";
@@ -29,6 +30,12 @@ static PLACE_IDS: Places<MOST_PLACES> = Places::new();
 static PLACE_KEYS: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
 static PLACES_FULL_LOGGED: AtomicBool = AtomicBool::new(false);
 static INPUT_ACTIONS: Mutex<BTreeMap<&'static str, String>> = Mutex::new(BTreeMap::new());
+
+const OPTION_PLACE_PREFIX: &str = "modal\x1foption\x1f";
+const MOST_OPTIONS: usize = 2048;
+static OPTION_IDS: Places<MOST_OPTIONS> = Places::new();
+/// The action and value of each select option of the last render, by the number in its place.
+static OPTIONS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
 thread_local! {
     static SEEN_THIS_RENDER: RefCell<HashMap<String, usize>> = RefCell::new(HashMap::new());
@@ -41,6 +48,8 @@ enum PlaceKind {
     Input,
     Button,
     Footer,
+    Select,
+    Switch,
 }
 
 impl PlaceKind {
@@ -51,6 +60,8 @@ impl PlaceKind {
             PlaceKind::Input => "input",
             PlaceKind::Button => "button",
             PlaceKind::Footer => "footer",
+            PlaceKind::Select => "select",
+            PlaceKind::Switch => "switch",
         }
     }
 }
@@ -279,6 +290,61 @@ fn on_modal_input(place: &'static str, value: &str) {
     }
 }
 
+fn on_modal_switch(place: &'static str, checked: bool) {
+    if let Some(action) = input_action(place) {
+        dispatch_modal_action(&action, Some(if checked { "true" } else { "false" }));
+    }
+}
+
+fn on_modal_select(place: &'static str) {
+    if let Some((action, value)) = picked_option(place) {
+        dispatch_modal_action(&action, Some(&value));
+    }
+}
+
+fn picked_option(place: &str) -> Option<(String, String)> {
+    let index: usize = place.strip_prefix(OPTION_PLACE_PREFIX)?.parse().ok()?;
+    OPTIONS.lock().unwrap_or_else(|e| e.into_inner()).get(index).cloned()
+}
+
+fn scalar(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(flag) => Some(flag.to_string()),
+        _ => None,
+    }
+}
+
+/// The choices of a select, each at a place of its own, and the place of the one picked now.
+fn select_choices(node: &Value) -> (Vec<Choice<'_>>, &'static str) {
+    let action = node["action"].as_str().unwrap_or("select");
+    let picked = scalar(&node["value"]);
+    let mut current = "";
+    let mut known = OPTIONS.lock().unwrap_or_else(|e| e.into_inner());
+    let choices = node["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|option| {
+            let label = option["label"].as_str()?;
+            let value = scalar(&option["value"])?;
+            let index = known.len();
+            let place = OPTION_IDS.get(index, || format!("{OPTION_PLACE_PREFIX}{index}"))?;
+            if Some(&value) == picked.as_ref() {
+                current = place;
+            }
+            known.push((action.to_owned(), value));
+            Some(Choice {
+                label,
+                value: place,
+                icon: None,
+            })
+        })
+        .collect();
+    (choices, current)
+}
+
 fn input_action(place: &str) -> Option<String> {
     INPUT_ACTIONS
         .lock()
@@ -290,6 +356,7 @@ fn input_action(place: &str) -> Option<String> {
 /// Start counting the nodes of a new render, so a repeated key gets the same occurrence as last time.
 fn begin_render() {
     SEEN_THIS_RENDER.with_borrow_mut(HashMap::clear);
+    OPTIONS.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 /// The place of the node of `kind` named `name`: the same place on every render of this modal, whatever is added
@@ -334,7 +401,11 @@ fn button_place(kind: PlaceKind, name: &str, action: &str) -> Option<&'static st
 }
 
 fn input_place(id: &str, action: &str) -> Option<&'static str> {
-    let place = place(PlaceKind::Input, id)?;
+    action_place(PlaceKind::Input, id, action)
+}
+
+fn action_place(kind: PlaceKind, id: &str, action: &str) -> Option<&'static str> {
+    let place = place(kind, id)?;
     INPUT_ACTIONS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -1265,6 +1336,37 @@ fn render_node(g: &Gpui, node: &Value, depth: usize) -> Div {
             });
             g.child(g.child(row, swatch), render_node(g, &input, depth + 1))
         }
+        "switch" => {
+            let action = node["action"].as_str().unwrap_or("toggle");
+            let id = node["id"].as_str().filter(|id| !id.is_empty()).unwrap_or(action);
+            let Some(place) = action_place(PlaceKind::Switch, id, action) else {
+                return g.div();
+            };
+            let label = node["label"].as_str().unwrap_or_default();
+            let description = node["description"].as_str().unwrap_or_default();
+            let value = node["value"] == true;
+            g.switch_with(
+                place,
+                label,
+                description,
+                value,
+                node["disabled"] == true,
+                on_modal_switch,
+            )
+        }
+        "select" => {
+            let id = node["id"].as_str().filter(|id| !id.is_empty()).unwrap_or("select");
+            let Some(place) = place(PlaceKind::Select, id) else {
+                return g.div();
+            };
+            let (choices, current) = select_choices(node);
+            let select = g.select(place, &choices, current, node["disabled"] == true, on_modal_select);
+            if node["grow"] == true {
+                g.child(g.style(g.div(), |style| style.flex_grow(1.0)), select)
+            } else {
+                select
+            }
+        }
         "button" => {
             let action = node["action"].as_str().unwrap_or("click");
             let name = node["id"].as_str().unwrap_or(action);
@@ -1278,6 +1380,15 @@ fn render_node(g: &Gpui, node: &Value, depth: usize) -> Div {
                 _ => MEDIUM,
             };
             let disabled = node["disabled"].as_bool().unwrap_or(false);
+            if let (Some(icon), true, false) = (g.valid_icon(node), label.trim().is_empty(), disabled) {
+                let tooltip = node["tooltip"]
+                    .as_str()
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or(action);
+                let (color, hover, bg) = Gpui::slot_icon_colors(node);
+                let glyph = g.hover_icon(icon, 16.0, color, hover);
+                return g.slot_glyph_button_owned(place, action, tooltip, glyph, 28.0, 4.0, bg, on_modal_button);
+            }
             if let Some((image, box_size)) = g.button_image(node, 28.0) {
                 let tooltip = node["tooltip"].as_str().unwrap_or(label);
                 let (_, _, bg) = Gpui::slot_icon_colors(node);
@@ -1406,6 +1517,38 @@ mod tests {
         assert_eq!(input_place("b", "save b"), Some(b));
         assert!(![a, b].contains(&button));
         assert_eq!(input_action(a).as_deref(), Some("save a"));
+    }
+
+    #[test]
+    fn a_picked_option_leads_to_the_action_and_value_of_its_select() {
+        let _modal = MODAL.lock().unwrap_or_else(|e| e.into_inner());
+        begin_render();
+        let node = |action: &str, value: Value| {
+            json!({
+                "action": action,
+                "value": value,
+                "options": [{ "label": "One", "value": 1 }, { "label": "Two", "value": 2 }, { "label": "None" }],
+            })
+        };
+        let (first, second) = (node("a", json!(2)), node("b", Value::Null));
+        let (a, picked) = select_choices(&first);
+        let (b, none) = select_choices(&second);
+        assert_eq!([a.len(), b.len()], [2, 2]);
+        assert_eq!((picked, none), (a[1].value, ""));
+        assert_eq!(picked_option(a[1].value), Some(("a".to_owned(), "2".to_owned())));
+        assert_eq!(picked_option(b[0].value), Some(("b".to_owned(), "1".to_owned())));
+        begin_render();
+        assert_eq!(picked_option(a[0].value), None);
+    }
+
+    #[test]
+    fn a_switch_keeps_its_action() {
+        let _modal = MODAL.lock().unwrap_or_else(|e| e.into_inner());
+        forget_places();
+        begin_render();
+        let place = action_place(PlaceKind::Switch, "a", "toggle a").unwrap();
+        assert_eq!(input_action(place).as_deref(), Some("toggle a"));
+        forget_places();
     }
 
     #[test]

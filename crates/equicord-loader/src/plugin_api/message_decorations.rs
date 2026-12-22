@@ -689,6 +689,8 @@ pub fn locate_message_row_theme_resolve(image: &Image, row_render: usize) -> Res
 }
 
 const ROW_THEME_RCBOX_SIZE: usize = 0x170;
+/// Enough for the few flags of a row in every text color a message can have. Row themes leak.
+const MOST_ROW_THEMES: usize = 2048;
 
 fn hash_row_theme_non_palette(orig_rc: *const u8, pal_off: usize, sec_off: usize, flag1_off: usize) -> u64 {
     let mut h = FNV1A_64_OFFSET;
@@ -709,7 +711,7 @@ fn hash_row_theme_non_palette(orig_rc: *const u8, pal_off: usize, sec_off: usize
 extern "C-unwind" fn eq_message_row_theme_detour(theme_rc_ptr: *const *mut u8, flag1: u8, flag2: u8) -> *mut u8 {
     let tramp = ROW_THEME_TRAMP.load(Ordering::Acquire);
     let orig: extern "C-unwind" fn(*const *mut u8, u8, u8) -> *mut u8 = unsafe { core::mem::transmute(tramp) };
-    if !crate::components::theme_engine::is_deleted_text_override() || theme_rc_ptr.is_null() {
+    if !crate::components::theme_engine::changes_message_text() || theme_rc_ptr.is_null() {
         return orig(theme_rc_ptr, flag1, flag2);
     }
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -733,7 +735,7 @@ extern "C-unwind" fn eq_message_row_theme_detour(theme_rc_ptr: *const *mut u8, f
             return orig(theme_rc_ptr, flag1, flag2);
         }
         let is_light = crate::api::styles::host_light_mode();
-        let red_palette = crate::components::theme_engine::deleted_text_palette(
+        let red_palette = crate::components::theme_engine::message_text_palette(
             src_palette_addr as *const crate::components::theme_engine::Palette,
             is_light,
         );
@@ -781,7 +783,7 @@ extern "C-unwind" fn eq_message_row_theme_detour(theme_rc_ptr: *const *mut u8, f
         }
         let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         let map = guard.get_or_insert_with(HashMap::new);
-        if map.len() >= 32 {
+        if map.len() >= MOST_ROW_THEMES {
             map.clear();
         }
         map.insert(key, red_rc as usize);
@@ -1422,6 +1424,10 @@ fn eq_message_row_pre(row_self: *const u8) -> bool {
     let (row_msg_id, row_ch_id) = extract_row_ids(row_self);
     remember_rendered(row_ch_id, row_msg_id);
     RENDERING_ROW.set((row_ch_id, row_msg_id));
+    if let Some(message) = row_message_arc(row_self) {
+        // SAFETY: the render hook holds this row, which keeps its message alive.
+        unsafe { crate::chat::enter_row(message) };
+    }
     if row_msg_id == 0 {
         return false;
     }
@@ -1433,7 +1439,9 @@ fn eq_message_row_pre(row_self: *const u8) -> bool {
         crate::components::theme_engine::set_deleted_text_override(true);
         return true;
     }
-    false
+    let tint = crate::chat::names::text_tint();
+    crate::components::theme_engine::set_text_tint(tint);
+    tint.is_some()
 }
 
 fn eq_message_row_post(out: *mut [u64; 4], row_self: *const u8, native_accessory_controls: Option<Rc<Cell<usize>>>) {
@@ -2060,8 +2068,10 @@ struct RowRenderGuard(bool);
 impl Drop for RowRenderGuard {
     fn drop(&mut self) {
         RENDERING_ROW.set((0, 0));
+        crate::chat::leave_row();
         if self.0 {
             crate::components::theme_engine::set_deleted_text_override(false);
+            crate::components::theme_engine::set_text_tint(None);
         }
     }
 }

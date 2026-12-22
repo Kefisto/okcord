@@ -136,6 +136,7 @@ pub const VALID_SLOTS: &[&str] = &[
     "profile_section",
     "expression_picker",
     "gif_picker",
+    "spotify_player",
 ];
 
 #[derive(Clone, Debug)]
@@ -167,6 +168,7 @@ fn slot_bit(slot: &str) -> u32 {
         "profile_section" => 1 << 10,
         "expression_picker" => 1 << 11,
         "gif_picker" => 1 << 12,
+        "spotify_player" => 1 << 13,
         _ => 0,
     }
 }
@@ -301,7 +303,9 @@ pub fn unregister(owner: &str, slot: &str, target: &str, id: &str) -> bool {
 /// Enables dynamic inline text, labels, badge counters, and `UiNode` updates without
 /// unregistering or losing click handlers.
 pub fn update(owner: &str, slot: &str, target: &str, id: &str, patch: Value) -> bool {
-    let redraw = patch.get("menu").is_some() || (slot == "chat_button" && patch.get("chatBarButtonWrapper").is_some());
+    let redraw = patch.get("menu").is_some()
+        || (slot == "chat_button" && patch.get("chatBarButtonWrapper").is_some())
+        || (slot == "user_area" && patch.get("node").is_some());
     let mut reg = REGISTRY.write().unwrap_or_else(|e| e.into_inner());
     let Some(entry) = reg
         .iter_mut()

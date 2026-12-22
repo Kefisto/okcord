@@ -403,41 +403,70 @@ unsafe extern "C" {
 }
 
 // send_bytes returns a fat pointer in rax:rdx and takes stack arguments, so the
-// detour is a shim: it returns the cancelled future or tail jumps to the original.
+// detour is a shim around `send`, which writes the fat pointer to return.
 #[cfg(all(windows, target_arch = "x86_64"))]
 core::arch::global_asm!(
     ".globl eq_send_bytes",
     ".p2align 4",
     "eq_send_bytes:",
-    "    push rcx",
-    "    push rdx",
-    "    push r8",
-    "    push r9",
     "    sub rsp, 0x58",
-    "    mov rax, [rsp + 0xa0]",
-    "    mov [rsp + 0x20], rax",
-    "    mov rax, [rsp + 0xa8]",
-    "    mov [rsp + 0x28], rax",
-    "    lea rax, [rsp + 0x40]",
+    "    mov rax, [rsp + 0x88]",
     "    mov [rsp + 0x30], rax",
-    "    mov qword ptr [rsp + 0x38], 0",
-    "    call {edit}",
-    "    test al, al",
-    "    jnz 2f",
-    "    add rsp, 0x58",
-    "    pop r9",
-    "    pop r8",
-    "    pop rdx",
-    "    pop rcx",
-    "    jmp qword ptr [rip + {original}]",
-    "2:",
+    "    mov rax, [rsp + 0x80]",
+    "    mov [rsp + 0x28], rax",
+    "    mov [rsp + 0x20], r9",
+    "    mov r9, r8",
+    "    mov r8, rdx",
+    "    mov rdx, rcx",
+    "    lea rcx, [rsp + 0x40]",
+    "    call {send}",
     "    mov rax, [rsp + 0x40]",
     "    mov rdx, [rsp + 0x48]",
-    "    add rsp, 0x78",
+    "    add rsp, 0x58",
     "    ret",
-    edit = sym edit,
-    original = sym SEND_BYTES,
+    send = sym send,
 );
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+unsafe extern "C-unwind" fn send(
+    out: *mut [usize; 2],
+    client: usize,
+    method: *const u8,
+    route: *const u8,
+    len: usize,
+    body: *const u64,
+    options: *mut u64,
+) {
+    let mut path = [route as usize, len];
+    if edit(client, method, route, len, body, options, out, &mut path) {
+        return;
+    }
+    let target = SEND_BYTES.load(Ordering::Acquire);
+    rest::eq_call_fat(
+        client,
+        method as usize,
+        path[0],
+        path[1],
+        body as usize,
+        options as usize,
+        target,
+        out,
+    );
+    *out = wrapped(method, path, *out);
+}
+
+// The method outlives the call and the route is borrowed for it.
+#[cfg(target_arch = "x86_64")]
+unsafe fn wrapped(method: *const u8, path: [usize; 2], future: [usize; 2]) -> [usize; 2] {
+    catch_unwind(AssertUnwindSafe(|| {
+        let route = unsafe { std::slice::from_raw_parts(path[0] as *const u8, path[1]) };
+        match (method_name(unsafe { *method }), std::str::from_utf8(route)) {
+            (Some(method), Ok(route)) => rest::wrap_reply(method, route, future),
+            _ => future,
+        }
+    }))
+    .unwrap_or(future)
+}
 
 #[cfg(target_arch = "aarch64")]
 use arm64::Pair;
@@ -460,7 +489,13 @@ unsafe extern "C-unwind" fn eq_send_bytes(
     }
     let send: extern "C-unwind" fn(usize, *const u8, usize, usize, *const u64, *mut u64) -> Pair =
         unsafe { std::mem::transmute(SEND_BYTES.load(Ordering::Acquire)) };
-    send(client, method, path[0], path[1], body, options)
+    let sent = send(client, method, path[0], path[1], body, options);
+    #[cfg(target_arch = "x86_64")]
+    let sent = {
+        let [data, vtable] = wrapped(method, path, [sent.0, sent.1]);
+        Pair(data, vtable)
+    };
+    sent
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -491,6 +526,8 @@ unsafe extern "C-unwind" fn eq_send_bytes(
             rest::drop_future(&mut Some([(*out)[0], (*out)[1]]));
             [(*out)[0], (*out)[1]] = refused;
         }
+    } else {
+        unsafe { [(*out)[0], (*out)[1]] = wrapped(method, path, [(*out)[0], (*out)[1]]) };
     }
     out
 }

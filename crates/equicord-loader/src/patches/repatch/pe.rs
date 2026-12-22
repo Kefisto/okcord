@@ -48,8 +48,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("DiscordCanary.exe"), exe).unwrap();
-        std::fs::write(dir.join("equicord.dll"), b"loader bytes").unwrap();
-        (dir.clone(), dir.join("equicord.dll"))
+        std::fs::write(dir.join("okcord.dll"), b"loader bytes").unwrap();
+        (dir.clone(), dir.join("okcord.dll"))
     }
 
     #[test]

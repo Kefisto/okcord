@@ -132,10 +132,10 @@ pub fn apply_section_location() {
 }
 
 const EQ_ID: &str = "DESKTOP_EQUICORD_SECTION";
-const EQ_NAME: &str = "Equicord Settings";
+const EQ_NAME: &str = "Okcord Settings";
 const FIRST_PAGE: u8 = 31;
 const PAGE_LABELS: [(&str, &str, &str); 10] = [
-    ("Equicord", "DESKTOP_EQUICORD", "icons/Settings.svg"),
+    ("Okcord", "DESKTOP_EQUICORD", "icons/Settings.svg"),
     ("Plugins", "DESKTOP_EQUICORD_PLUGINS", "icons/PuzzlePiece.svg"),
     ("Themes", "DESKTOP_EQUICORD_THEMES", "icons/PaintPalette.svg"),
     ("Updater", "DESKTOP_EQUICORD_UPDATER", "icons/Download.svg"),
@@ -1054,7 +1054,7 @@ fn install_section(image: &Image, s: &gpui::Sidebar) -> Result<String, String> {
         found => format!("reads at {} left native (use unknown)", addresses(found)),
     };
     Ok(format!(
-        "settings: Equicord section installed, reads at {} redirected, bounds at {} moved, last section tests at {} moved, {native}",
+        "settings: Okcord section installed, reads at {} redirected, bounds at {} moved, last section tests at {} moved, {native}",
         addresses(&reads),
         addresses(&s.bounds.iter().map(|bound| bound.at).collect::<Vec<_>>()),
         addresses(&s.last_section_tests)
@@ -1070,7 +1070,7 @@ pub fn install(image: &Image) -> Result<Installed, String> {
     let sidebar = gpui::sidebar(image, &PAGE_LABELS.map(|(_, _, icon)| icon))?;
     if sidebar.last_native_page >= FIRST_PAGE {
         return Err(format!(
-            "Phoenix has a settings page {}, and Equicord's pages start at {FIRST_PAGE}",
+            "Phoenix has a settings page {}, and Okcord's pages start at {FIRST_PAGE}",
             sidebar.last_native_page
         ));
     }

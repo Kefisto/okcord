@@ -6,12 +6,14 @@
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::mem::transmute;
+use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::{Decoration, Icon, Row, clicked, for_row};
 use crate::api::SharedString;
+use crate::chat::names;
 use crate::components::gpui::{self, Div, Gpui};
 use crate::components::theme_engine::hsl_to_rgba_u32;
 use crate::patches::better_activities::{self, Child};
@@ -19,8 +21,10 @@ use crate::patches::locate::follow_tail_branches;
 use crate::patches::{clickable_roles, force_owner_crown};
 use crate::plugin_api::message_decorations::append_icon;
 use crate::utils::arguments;
+use crate::utils::flow;
 use crate::utils::hook::Hook;
 use crate::utils::image::{Callees, Image};
+use crate::utils::ops::Op;
 
 const NAME_ARGUMENTS: usize = 6;
 #[cfg(target_arch = "x86_64")]
@@ -32,6 +36,9 @@ const FONT_WEIGHT: f32 = 500.0;
 static NAME_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static DM_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static TOOLTIP: OnceLock<usize> = OnceLock::new();
+static COLORS: AtomicBool = AtomicBool::new(false);
+/// Whether the name is a `SharedString` the builder takes over.
+static NAME_TEXT: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static BUILDING: Cell<Option<Row>> = const { Cell::new(None) };
@@ -153,6 +160,46 @@ unsafe fn member_item(native: &better_activities::Targets, decoration: &Decorati
     item
 }
 
+/// The name to hand the builder in place of the one at `name`, which is given up then.
+///
+/// # Safety
+///
+/// `name` is a `SharedString` the caller owns.
+unsafe fn renamed(guild: u64, user: u64, name: usize) -> Option<SharedString> {
+    const LONGEST: usize = 256;
+    // SAFETY: the caller's promise.
+    unsafe {
+        let shown = SharedString::bytes_at(name as *const u8, LONGEST).ok()?;
+        let own = crate::chat::labels::member_name(guild, user, std::str::from_utf8(shown).ok()?)?;
+        let own = SharedString::try_owned(&own)?;
+        SharedString::release_copy((name as *const [usize; 3]).read());
+        Some(own)
+    }
+}
+
+/// Whether the builder moves 24 bytes out of its second argument when their tag is one of a text.
+fn moves_name(image: &Image, builder: usize) -> bool {
+    const LAST_WORD: i64 = 16;
+    let Some((start, end)) = image.function_bounds(builder) else {
+        return false;
+    };
+    let (mut tag, mut words) = (false, false);
+    flow::walk::<()>(image, start, end, |insn, state| {
+        let Some(at) = insn.mem.map(|mem| state.address(mem, 0)) else {
+            return ControlFlow::Continue(());
+        };
+        tag |= at == flow::Value::Argument(1);
+        words |= matches!(insn.op, Op::Load { size: 8, .. })
+            && at
+                == flow::Value::Offset {
+                    from: flow::Holder::Argument(1),
+                    offset: LAST_WORD,
+                };
+        ControlFlow::Continue(())
+    });
+    tag && words
+}
+
 extern "C-unwind" fn name_detour(
     user: u64,
     name: usize,
@@ -164,6 +211,24 @@ extern "C-unwind" fn name_detour(
     // SAFETY: set before the entry is patched.
     let original: extern "C-unwind" fn(u64, usize, usize, usize, usize, usize) -> usize =
         unsafe { transmute(NAME_TRAMP.load(Ordering::Acquire)) };
+    let guild = match BUILDING.get() {
+        Some(Row::Member {
+            guild, user: building, ..
+        }) if building == user => guild,
+        _ => crate::plugin_api::extensions::live_context().guild_id,
+    };
+    // SAFETY: `install_member` checked that this argument is the name's borrowed color.
+    let color = COLORS
+        .load(Ordering::Relaxed)
+        .then(|| unsafe { names::replacement(names::Place::MemberList, guild, user, extra) })
+        .flatten();
+    let extra = color.as_ref().map_or(extra, |color| std::ptr::from_ref(color) as usize);
+    // SAFETY: the builder takes over the name this argument points to, as `NAME_TEXT` says.
+    let own_name = NAME_TEXT
+        .load(Ordering::Relaxed)
+        .then(|| catch_unwind(|| unsafe { renamed(guild, user, name) }).unwrap_or_default())
+        .flatten();
+    let name = own_name.as_ref().map_or(name, |name| std::ptr::from_ref(name) as usize);
     let element = original(user, name, looks, extra, font, flag);
     let row = BUILDING
         .take()
@@ -342,6 +407,8 @@ fn install_member(image: &Image) -> Result<usize, String> {
     let targets = locate_member(image)?;
     arguments::forwards(image, targets.name, NAME_ARGUMENTS).map_err(|refusal| refusal.describe("name builder"))?;
     let _ = TOOLTIP.set(targets.tooltip);
+    COLORS.store(names::borrows_color(image, targets.name), Ordering::Relaxed);
+    NAME_TEXT.store(!image.arm64 && moves_name(image, targets.name), Ordering::Relaxed);
     // SAFETY: the name builder takes what the detour passes on and returns its element in a register.
     let hook = unsafe { Hook::install(targets.name, name_detour as *const () as usize, &NAME_TRAMP) }?;
     std::mem::forget(hook);
@@ -397,6 +464,13 @@ mod tests {
             let member = super::locate_member(&image).expect(variable);
             let mut pins = Pins::open(&image, "member_list_decorators");
             pins.pin("name", at(member.name));
+            if !image.arm64 {
+                assert!(
+                    crate::chat::names::borrows_color(&image, member.name),
+                    "{variable}: member name color"
+                );
+                assert!(super::moves_name(&image, member.name), "{variable}: member name text");
+            }
             pins.pin("tooltip", at(member.tooltip));
             pins.pin("dm_name", at(super::locate_dm(&image).expect(variable)));
         }

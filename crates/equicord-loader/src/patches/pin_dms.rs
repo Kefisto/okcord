@@ -1,0 +1,561 @@
+// PinDMs' order of the DM list. One function answers the channel ids the list shows, and every row, the unread jump
+// buttons and Alt+Up/Down read them by index, a row past the end draws nothing. The list only takes a new row count in
+// a forced sync, which Phoenix runs when its own DM data changes, so a new layout forces the next one.
+// The two targets and the forced sync were found by PhoeCord (GPL-3.0-or-later), hooks/lists.rs and table/lists.rs.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
+
+use iced_x86::{Mnemonic, OpKind};
+use serde_json::{Value as Json, json};
+
+use super::locate::{functions_referencing, x86_code};
+use crate::plugins::natives;
+use crate::utils::arguments;
+use crate::utils::flow::{self, Holder, Value};
+use crate::utils::hook::Hook;
+use crate::utils::image::{Callees, Image, Survivors, choose};
+use crate::utils::ops::{Flags, Insn, Op, Operand, Reg, Target, x86_reg};
+
+const IDS_MOST_BYTES: usize = 0x100;
+const SYNC_READS: usize = 3;
+const MOST_CHANNELS: usize = 4096;
+const KEPT_ANSWERS: usize = 8;
+
+static IDS_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static SYNC_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static FORCE_SYNC: AtomicU8 = AtomicU8::new(0);
+static LIST: Mutex<List> = Mutex::new(List::new());
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Found {
+    ids: usize,
+    sync: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Slice {
+    pointer: usize,
+    length: usize,
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct Group {
+    channels: Vec<u64>,
+    collapsed: bool,
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct Layout {
+    groups: Vec<Group>,
+    /// Pinned channels keep the order they are pinned in, instead of Phoenix's most recent first.
+    custom: bool,
+    others_collapsed: bool,
+    /// Stays in a collapsed group, as in Vencord.
+    selected: u64,
+}
+
+struct List {
+    layout: Option<Layout>,
+    seen: Vec<u64>,
+    stale: bool,
+    // A caller may still read an earlier answer, so the last few stay alive.
+    answers: VecDeque<Box<[u64]>>,
+}
+
+impl Layout {
+    fn shown(&self, members: Vec<u64>, collapsed: bool) -> Vec<u64> {
+        if !collapsed {
+            return members;
+        }
+        members
+            .into_iter()
+            .enumerate()
+            .filter(|&(index, channel)| index == 0 || channel == self.selected)
+            .map(|(_, channel)| channel)
+            .collect()
+    }
+
+    /// The rows of each group, then those of the channels in none. A collapsed one keeps its first row, which carries
+    /// its header.
+    fn sections(&self, ids: &[u64]) -> Vec<Vec<u64>> {
+        let listed: HashSet<u64> = ids.iter().copied().collect();
+        let mut placed = HashSet::new();
+        let mut sections: Vec<Vec<u64>> = self
+            .groups
+            .iter()
+            .map(|group| {
+                let own: HashSet<u64> = group.channels.iter().copied().collect();
+                let order: &[u64] = if self.custom { &group.channels } else { ids };
+                let members = order
+                    .iter()
+                    .copied()
+                    .filter(|id| own.contains(id) && listed.contains(id) && placed.insert(*id))
+                    .collect();
+                self.shown(members, group.collapsed)
+            })
+            .collect();
+        let others = ids.iter().copied().filter(|id| placed.insert(*id)).collect();
+        sections.push(self.shown(others, self.others_collapsed));
+        sections
+    }
+}
+
+impl List {
+    const fn new() -> List {
+        List {
+            layout: None,
+            seen: Vec::new(),
+            stale: false,
+            answers: VecDeque::new(),
+        }
+    }
+
+    /// The slice to hand out for Phoenix's `ids`, none to leave them alone.
+    fn answer(&mut self, ids: &[u64]) -> Option<&[u64]> {
+        let layout = self.layout.as_ref()?;
+        if self.stale || self.seen != ids {
+            self.seen = ids.to_vec();
+            self.stale = false;
+            self.answers.push_back(layout.sections(ids).concat().into_boxed_slice());
+            while self.answers.len() > KEPT_ANSWERS {
+                self.answers.pop_front();
+            }
+        }
+        self.answers.back().map(|answer| &answer[..])
+    }
+
+    fn heads(&self) -> Vec<Option<u64>> {
+        self.layout.as_ref().map_or_else(Vec::new, |layout| {
+            layout
+                .sections(&self.seen)
+                .iter()
+                .map(|section| section.first().copied())
+                .collect()
+        })
+    }
+}
+
+// The row's builder asks for the ids once. The ids function looks its model up by the two words of the DM state that
+// name it, in the app's models.
+fn locate_ids(image: &Image) -> Result<usize, String> {
+    let callees: BTreeSet<usize> = functions_referencing(image, b"dm-item")
+        .into_iter()
+        .flat_map(|row| image.callees(row, Callees::CALLS))
+        .collect();
+    choose(callees, Survivors::One, |callee| {
+        let (start, end) = image.function_bounds(callee).ok_or("no bounds")?;
+        if end - start > IDS_MOST_BYTES {
+            return Err("too large".to_owned());
+        }
+        // Its answer without a model is the empty slice, a dangling pointer to words.
+        let empty = crate::utils::ops::code(image, start, end)
+            .iter()
+            .any(|insn| matches!(insn.op, Op::Immediate { value: 8, .. }));
+        let looks_up = flow::walk(image, start, end, |insn, state| {
+            if !matches!(insn.op, Op::Call(_)) {
+                return ControlFlow::Continue(());
+            }
+            let word = |argument: usize| match state.argument(argument) {
+                Value::Loaded {
+                    from: Holder::Argument(0),
+                    offset,
+                    size: 4,
+                } => Some(offset),
+                _ => None,
+            };
+            let models = matches!(
+                state.argument(0),
+                Value::Offset {
+                    from: Holder::Argument(1),
+                    offset: 1..
+                }
+            );
+            ControlFlow::Break(models && word(1).is_some_and(|id| word(2) == Some(id + 4)))
+        });
+        (looks_up == Some(true) && empty && start == callee)
+            .then_some(callee)
+            .ok_or_else(|| format!("{:#x} does not look the ids up", callee - image.base))
+    })
+    .named("DM list ids")
+}
+
+// rbx, rbp and r12 to r15, which a call keeps on both ABIs.
+const SAVED: [u8; 6] = [3, 5, 12, 13, 14, 15];
+
+fn narrow_copy(image: &Image, insn: &Insn) -> Option<(Reg, Reg)> {
+    let ins = *x86_code(image, insn.at, insn.next()).first()?;
+    let copies = matches!(ins.mnemonic(), Mnemonic::Mov | Mnemonic::Movzx)
+        && ins.op0_kind() == OpKind::Register
+        && ins.op1_kind() == OpKind::Register;
+    copies
+        .then(|| Some((x86_reg(ins.op0_register())?, x86_reg(ins.op1_register())?)))
+        .flatten()
+}
+
+// The sync reads the ids three times. Its step hands it the force flag it was given itself, after it checked that the
+// list is visible and idle.
+fn locate_sync(image: &Image, ids: usize) -> Result<usize, String> {
+    let mut readers: BTreeMap<usize, usize> = BTreeMap::new();
+    for reader in image
+        .callers(ids)
+        .into_iter()
+        .filter_map(|site| image.function_start(site))
+    {
+        *readers.entry(reader).or_default() += 1;
+    }
+    let steps: BTreeSet<(usize, usize)> = readers
+        .into_iter()
+        .filter(|&(_, reads)| reads >= SYNC_READS)
+        .flat_map(|(sync, _)| image.callers(sync).into_iter().map(move |site| (sync, site)))
+        .filter_map(|(sync, site)| Some((sync, image.function_start(site)?)))
+        .collect();
+    let abi = arguments::abi(image).map_err(|refusal| refusal.describe("DM list sync step"))?;
+    let flag = flow::argument_registers(abi)[2];
+    choose(steps, Survivors::One, |(sync, step)| {
+        let (start, end) = image.function_bounds(step).ok_or("no bounds")?;
+        let (mut visible, mut idle, mut forced, mut third) = (false, false, false, None);
+        // `state` follows whole registers only, and both flags are copied as smaller ones.
+        let mut copies: BTreeMap<Reg, Value> = BTreeMap::new();
+        flow::walk::<()>(image, start, end, |insn, state| {
+            let value = |copies: &BTreeMap<Reg, Value>, reg: Reg| copies.get(&reg).copied().unwrap_or(state.value(reg));
+            if let Flags::Compared(compared) = insn.flags
+                && compared.rhs == Operand::Imm(0)
+            {
+                match compared.lhs {
+                    Operand::Reg(reg) => visible |= value(&copies, reg) == Value::Argument(3),
+                    Operand::Mem(mem) if compared.size == 8 => {
+                        idle |= state.load(mem, 0, 8)
+                            == Value::Loaded {
+                                from: Holder::Argument(2),
+                                offset: 0,
+                                size: 8,
+                            };
+                    }
+                    _ => {}
+                }
+            }
+            if let Op::Call(target) = insn.op {
+                let target = match target {
+                    Target::Direct(target) => Some(target),
+                    Target::Slot(slot) => image.slot(slot, crate::utils::image::Slots::InCode),
+                    _ => None,
+                };
+                if target == Some(sync) {
+                    third = Some(value(&copies, flag));
+                    forced |= visible && idle && third == Some(Value::Argument(4));
+                }
+            }
+            let copied = narrow_copy(image, insn).map(|(dst, src)| (dst, value(&copies, src)));
+            let called = matches!(insn.op, Op::Call(_));
+            copies.retain(|reg, _| insn.writes & reg.bit() == 0 && !(called && !SAVED.contains(&reg.0)));
+            copies.extend(copied);
+            ControlFlow::Continue(())
+        });
+        forced.then_some(step).ok_or_else(|| {
+            format!(
+                "{:#x} passes {third:?} on, visible tested {visible}, idle tested {idle}",
+                step - image.base
+            )
+        })
+    })
+    .named("DM list sync step")
+}
+
+fn locate(image: &Image) -> Result<Found, String> {
+    let ids = locate_ids(image)?;
+    arguments::forwards(image, ids, 2).map_err(|refusal| refusal.describe("DM list ids"))?;
+    Ok(Found {
+        ids,
+        sync: locate_sync(image, ids)?,
+    })
+}
+
+extern "C" fn answered(slice: *mut Slice) {
+    let _ = std::panic::catch_unwind(|| {
+        // SAFETY: the ids function's own answer, which stays alive while its caller reads it.
+        let ids = unsafe {
+            let Slice { pointer, length } = slice.read();
+            if pointer == 0 || length == 0 || length > MOST_CHANNELS {
+                return;
+            }
+            std::slice::from_raw_parts(pointer as *const u64, length)
+        };
+        let mut list = LIST.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(answer) = list.answer(ids) {
+            // SAFETY: as above, and the answer outlives the next few calls.
+            unsafe {
+                slice.write(Slice {
+                    pointer: answer.as_ptr() as usize,
+                    length: answer.len(),
+                });
+            }
+        }
+    });
+}
+
+#[cfg(not(windows))]
+extern "C-unwind" fn ids_detour(state: usize, app: usize) -> Slice {
+    // SAFETY: set before the entry is patched. A pair of words comes back in rax and rdx, as from Rust.
+    let original: extern "C-unwind" fn(usize, usize) -> Slice =
+        unsafe { std::mem::transmute(IDS_TRAMP.load(Ordering::Acquire)) };
+    let mut slice = original(state, app);
+    answered(&mut slice);
+    slice
+}
+
+#[cfg(windows)]
+unsafe extern "C" {
+    fn eq_dm_ids_entry();
+}
+
+// ASM: a slice comes back in rax and rdx, which no Win64 C function can return.
+#[cfg(windows)]
+core::arch::global_asm!(
+    ".globl eq_dm_ids_entry",
+    ".def eq_dm_ids_entry; .scl 2; .type 32; .endef",
+    ".p2align 4",
+    ".seh_proc eq_dm_ids_entry",
+    "eq_dm_ids_entry:",
+    "    sub rsp, 0x38",
+    "    .seh_stackalloc 0x38",
+    "    .seh_endprologue",
+    "    call qword ptr [rip + {original}]",
+    "    mov [rsp + 0x20], rax",
+    "    mov [rsp + 0x28], rdx",
+    "    lea rcx, [rsp + 0x20]",
+    "    call {answered}",
+    "    mov rax, [rsp + 0x20]",
+    "    mov rdx, [rsp + 0x28]",
+    "    add rsp, 0x38",
+    "    ret",
+    "    .seh_endproc",
+    original = sym IDS_TRAMP,
+    answered = sym answered,
+);
+
+// ASM: sets the step's force flag once when a layout waits for it and the step is about to sync, which it tells by the
+// two tests the locator checked, in their order. Everything else reaches the step as it came.
+#[cfg(windows)]
+#[unsafe(naked)]
+unsafe extern "C" fn sync_entry() {
+    core::arch::naked_asm!(
+        "cmp byte ptr [rip + {force}], 0",
+        "je 2f",
+        "test r9b, r9b",
+        "je 2f",
+        "cmp qword ptr [r8], 0",
+        "jne 2f",
+        "mov byte ptr [rip + {force}], 0",
+        "mov byte ptr [rsp + 0x28], 1",
+        "2:",
+        "jmp qword ptr [rip + {original}]",
+        force = sym FORCE_SYNC,
+        original = sym SYNC_TRAMP,
+    );
+}
+
+#[cfg(not(windows))]
+#[unsafe(naked)]
+unsafe extern "C" fn sync_entry() {
+    core::arch::naked_asm!(
+        "cmp byte ptr [rip + {force}], 0",
+        "je 2f",
+        "test cl, cl",
+        "je 2f",
+        "cmp qword ptr [rdx], 0",
+        "jne 2f",
+        "mov byte ptr [rip + {force}], 0",
+        "mov r8d, 1",
+        "2:",
+        "jmp qword ptr [rip + {original}]",
+        force = sym FORCE_SYNC,
+        original = sym SYNC_TRAMP,
+    );
+}
+
+fn channel(id: &Json) -> Result<u64, String> {
+    id.as_str()
+        .and_then(|id| id.parse().ok())
+        .ok_or_else(|| "setDmListLayout expects channel ids as strings".to_owned())
+}
+
+fn parse(layout: &Json) -> Result<Option<Layout>, String> {
+    if layout.is_null() {
+        return Ok(None);
+    }
+    let groups = layout["groups"].as_array().ok_or("setDmListLayout expects groups")?;
+    Ok(Some(Layout {
+        groups: groups
+            .iter()
+            .map(|group| {
+                let channels = group["channels"].as_array().ok_or("setDmListLayout expects channels")?;
+                Ok(Group {
+                    channels: channels.iter().map(channel).collect::<Result<_, _>>()?,
+                    collapsed: group["collapsed"].as_bool().unwrap_or(false),
+                })
+            })
+            .collect::<Result<_, String>>()?,
+        custom: layout["custom"].as_bool().unwrap_or(false),
+        others_collapsed: layout["othersCollapsed"].as_bool().unwrap_or(false),
+        selected: channel(&layout["selected"]).unwrap_or(0),
+    }))
+}
+
+fn set_layout(args: &Json) -> Result<Json, String> {
+    let layout = parse(&args[0])?;
+    let mut list = LIST.lock().unwrap_or_else(PoisonError::into_inner);
+    if list.layout == layout {
+        return Ok(Json::Null);
+    }
+    list.layout = layout;
+    list.stale = true;
+    drop(list);
+    FORCE_SYNC.store(1, Ordering::Release);
+    #[cfg(not(test))]
+    crate::components::gpui::redraw_workspace();
+    Ok(Json::Null)
+}
+
+fn heads(_: &Json) -> Result<Json, String> {
+    let heads = LIST.lock().unwrap_or_else(PoisonError::into_inner).heads();
+    Ok(heads
+        .into_iter()
+        .map(|head| head.map_or(Json::Null, |id| json!(id.to_string())))
+        .collect())
+}
+
+pub fn install(image: &Image) -> String {
+    let found = match locate(image) {
+        Ok(found) => found,
+        Err(err) => return format!("PinDMs: {err}"),
+    };
+    #[cfg(windows)]
+    let ids = eq_dm_ids_entry as *const () as usize;
+    #[cfg(not(windows))]
+    let ids = ids_detour as *const () as usize;
+    // SAFETY: the ids function takes the state and the app and returns a slice, the step gets every register and stack
+    // word as it came but for its own force flag.
+    match unsafe {
+        Hook::install_all(&[
+            (found.ids, ids, &IDS_TRAMP),
+            (found.sync, sync_entry as *const () as usize, &SYNC_TRAMP),
+        ])
+    } {
+        Ok(()) => {
+            natives::register("setDmListLayout", set_layout);
+            natives::register("dmListHeads", heads);
+            format!(
+                "PinDMs: hooked the DM list ids at {:#x}, its sync step at {:#x}",
+                found.ids - image.base,
+                found.sync - image.base
+            )
+        }
+        Err((_, err)) => format!("PinDMs: hook failed: {err}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layout(collapsed: bool, custom: bool, selected: u64) -> Layout {
+        Layout {
+            groups: vec![
+                Group {
+                    channels: vec![30, 10, 99],
+                    collapsed,
+                },
+                Group {
+                    channels: vec![40],
+                    collapsed: false,
+                },
+            ],
+            custom,
+            others_collapsed: false,
+            selected,
+        }
+    }
+
+    #[test]
+    fn pinned_dms_come_first_in_their_groups_and_a_closed_one_is_left_out() {
+        let ids = [10, 20, 30, 40, 50];
+        assert_eq!(layout(false, false, 0).sections(&ids).concat(), [10, 30, 40, 20, 50]);
+        assert_eq!(layout(false, true, 0).sections(&ids).concat(), [30, 10, 40, 20, 50]);
+    }
+
+    #[test]
+    fn a_collapsed_group_keeps_its_first_row_and_the_open_channel() {
+        let ids = [10, 20, 30, 40, 50];
+        assert_eq!(layout(true, true, 0).sections(&ids).concat(), [30, 40, 20, 50]);
+        assert_eq!(layout(true, true, 10).sections(&ids).concat(), [30, 10, 40, 20, 50]);
+        let others = Layout {
+            others_collapsed: true,
+            ..layout(false, false, 0)
+        };
+        assert_eq!(others.sections(&ids).concat(), [10, 30, 40, 20]);
+    }
+
+    #[test]
+    fn an_answer_is_reused_until_the_list_or_the_layout_changes() {
+        let mut list = List::new();
+        assert_eq!(list.answer(&[1, 2]), None);
+        list.layout = Some(layout(false, false, 0));
+        list.stale = true;
+        let first = list.answer(&[20, 40]).unwrap().as_ptr();
+        assert_eq!(list.answer(&[20, 40]).unwrap(), [40, 20]);
+        assert_eq!(list.answers.len(), 1);
+        for id in 0..KEPT_ANSWERS as u64 - 1 {
+            list.answer(&[id, 40]);
+        }
+        assert!(list.answers.iter().any(|answer| answer.as_ptr() == first));
+        assert_eq!(list.heads(), [None, Some(40), Some(6)]);
+        list.layout = None;
+        assert_eq!(list.answer(&[20, 40]), None);
+    }
+
+    #[test]
+    fn a_layout_is_checked_before_it_is_taken() {
+        assert_eq!(parse(&json!(null)), Ok(None));
+        let parsed = parse(&json!({ "groups": [{ "channels": ["30"], "collapsed": true }], "custom": true })).unwrap();
+        assert_eq!(parsed.unwrap().groups[0].channels, [30]);
+        assert!(parse(&json!({ "groups": [{ "channels": [30] }] })).is_err());
+        assert!(parse(&json!({})).is_err());
+    }
+
+    #[test]
+    fn the_sync_entry_forces_one_sync_of_a_visible_idle_list() {
+        extern "C" fn step(_: usize, _: usize, _: *const u64, _: u8, force: u8) -> u8 {
+            force
+        }
+        SYNC_TRAMP.store(step as *const () as usize, Ordering::Release);
+        // SAFETY: the entry jumps to `step`, which has this signature.
+        let entry: extern "C" fn(usize, usize, *const u64, u8, u8) -> u8 =
+            unsafe { std::mem::transmute(sync_entry as *const ()) };
+        let (idle, busy) = (0, 1);
+        FORCE_SYNC.store(0, Ordering::Release);
+        assert_eq!(entry(1, 2, &idle, 1, 0), 0);
+        FORCE_SYNC.store(1, Ordering::Release);
+        assert_eq!(entry(1, 2, std::ptr::null(), 0, 0), 0);
+        assert_eq!(entry(1, 2, &busy, 1, 0), 0);
+        assert_eq!(entry(1, 2, &idle, 1, 0), 1);
+        assert_eq!(entry(1, 2, &idle, 1, 0), 0);
+    }
+
+    #[test]
+    fn locates_the_dm_list() {
+        use crate::utils::pins::{Address, Pins};
+        for variable in ["EQUICORD_TEST_PE", "EQUICORD_TEST_ELF"] {
+            let Some((_memory, image)) = crate::utils::image::testing::load(variable) else {
+                continue;
+            };
+            let found = locate(&image).unwrap_or_else(|error| panic!("{variable}: {error}"));
+            let mut pins = Pins::open(&image, "pin_dms");
+            pins.pin("ids", Address(found.ids - image.base));
+            pins.pin("sync", Address(found.sync - image.base));
+        }
+    }
+}

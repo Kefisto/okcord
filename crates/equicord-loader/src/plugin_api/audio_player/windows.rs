@@ -376,6 +376,25 @@ fn decode(mf: &MediaFoundation, path: &[u16]) -> Result<Vec<u8>, String> {
     }
 }
 
+/// The sample rate and first channel of an audio file.
+pub fn samples(path: &Path) -> Result<(u32, Vec<f32>), String> {
+    // SAFETY: plain COM setup for a thread of ours.
+    unsafe { CoInitializeEx(std::ptr::null_mut(), 0) };
+    let mf = media_foundation()?;
+    let url: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let wav = decode(&mf, &url)?;
+    let word = |at: usize| u32::from_le_bytes([wav[at], wav[at + 1], wav[at + 2], wav[at + 3]]);
+    let (channels, rate) = ((word(22) & 0xffff) as usize, word(24));
+    if channels == 0 || rate == 0 || wav.len() == 44 {
+        return Err("the file has no sound".to_owned());
+    }
+    let samples = wav[44..]
+        .chunks_exact(channels * 4)
+        .map(|frame| f32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]))
+        .collect();
+    Ok((rate, samples))
+}
+
 pub struct Player {
     engine: Com,
 }

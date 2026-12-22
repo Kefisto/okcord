@@ -1,6 +1,6 @@
 use core::ffi::{CStr, c_char, c_void};
 
-#[cfg_attr(windows, link(name = "winsqlite3"))]
+#[cfg_attr(windows, link(name = "winsqlite3", kind = "raw-dylib"))]
 #[cfg_attr(
     target_os = "linux",
     link(name = "libsqlite3.so.0", kind = "dylib", modifiers = "+verbatim")

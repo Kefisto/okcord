@@ -111,9 +111,17 @@ pub fn current() -> String {
         gifs.push((url, gif));
     }
     let gifs: Vec<String> = gifs.iter().map(|(url, gif)| format!("{}:{gif}", json!(url))).collect();
+    let emojis: Vec<_> = records(&proto)
+        .into_iter()
+        .filter(|r| r.0 == 5)
+        .flat_map(|r| records(r.1))
+        .filter(|r| r.0 == 1)
+        .map(|r| String::from_utf8_lossy(r.1).into_owned())
+        .collect();
     format!(
-        r#"{{"favoriteGifs":{{"gifs":{{{}}},"hideTooltip":{hide_tooltip}}}}}"#,
-        gifs.join(",")
+        r#"{{"favoriteGifs":{{"gifs":{{{}}},"hideTooltip":{hide_tooltip}}},"favoriteEmojis":{}}}"#,
+        gifs.join(","),
+        json!(emojis)
     )
 }
 
@@ -185,6 +193,12 @@ mod tests {
         ingest("READY", &json!({}));
         assert_eq!(current(), "null");
         set("");
-        assert_eq!(current(), r#"{"favoriteGifs":{"gifs":{},"hideTooltip":false}}"#);
+        assert_eq!(
+            current(),
+            r#"{"favoriteGifs":{"gifs":{},"hideTooltip":false},"favoriteEmojis":[]}"#
+        );
+        set(&base64_encode(&len(5, &[len(1, b"7"), len(1, b"thumbsup")].concat())));
+        let value: Value = serde_json::from_str(&current()).unwrap();
+        assert_eq!(value["favoriteEmojis"], json!(["7", "thumbsup"]));
     }
 }

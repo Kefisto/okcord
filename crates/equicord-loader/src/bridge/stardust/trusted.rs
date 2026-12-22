@@ -236,7 +236,7 @@ mod tests {
             }
         });
         let mut session = None;
-        let first = public_get(json!({"path":format!("{url}/first"),"headers":{"Cache-Control":"no-cache","User-Agent":"Equicord/2.0","Accept":"application/json"}})).unwrap();
+        let first = public_get(json!({"path":format!("{url}/first"),"headers":{"Cache-Control":"no-cache","User-Agent":"Okcord/2.0","Accept":"application/json"}})).unwrap();
         let second = public_get(json!({"path":format!("{url}/second")})).unwrap();
         let response = Session::get(&mut session, &exe, first, Instant::now() + TASK_LIMIT).unwrap();
         assert_eq!(response.bytes, [0, 255]);

@@ -28,6 +28,9 @@ const TEXT_LIMIT: usize = 32 << 10;
 const MOST_CHANNELS: usize = 512;
 const MOST_PANES: usize = 8;
 const MOST_EDITS: usize = 16;
+const MOST_FILES: usize = 10;
+// Only named when an update fails.
+const PANE: &str = "ChatPaneView";
 
 #[derive(Debug)]
 struct Fields {
@@ -54,12 +57,20 @@ struct Draft {
 struct Pane {
     channel: u64,
     handle: [u64; 4],
+    // The chat pane itself, from its Context.
+    pane: [u64; 4],
     seen: Instant,
 }
 
 enum Edit {
     Insert(String),
     Set(String),
+    /// Puts the text in place of `found`, when that is still at `start`.
+    Replace {
+        start: usize,
+        found: String,
+        text: String,
+    },
 }
 
 struct Job {
@@ -71,7 +82,20 @@ static FIELDS: OnceLock<Fields> = OnceLock::new();
 static EDITS: OnceLock<Edits> = OnceLock::new();
 static DRAFTS: LazyLock<Mutex<HashMap<u64, Draft>>> = LazyLock::new(Mutex::default);
 static PANES: LazyLock<Mutex<HashMap<u64, Pane>>> = LazyLock::new(Mutex::default);
+static SELECTION: Mutex<(u64, usize, usize)> = Mutex::new((0, 0, 0));
 static WAITING: AtomicUsize = AtomicUsize::new(0);
+
+struct Attach {
+    paths: Vec<PathBuf>,
+    handle: [u64; 4],
+}
+
+static IN_PANE: Vtable = Vtable {
+    drop: 0,
+    size: size_of::<Attach>(),
+    align: align_of::<Attach>(),
+    call: [in_pane as *const c_void; 3],
+};
 
 static IN_EDITOR: Vtable = Vtable {
     drop: 0,
@@ -262,9 +286,10 @@ pub(crate) unsafe fn remember(pane: usize, channel: u64, cx: usize) {
     }
     // SAFETY: the caller's promise. The lookup takes the App's entity map and the two halves of the editor's id,
     // and returns null for a released or leased entity. The text is a String at the located offset, checked before
-    // it is read, and the editor is not changed while it is drawn.
-    let (handle, bytes) = unsafe {
+    // it is read, and the editor is not changed while it is drawn. A Context is the App and then the entity's handle.
+    let (handle, pane, bytes, selection) = unsafe {
         let app = (cx as *const usize).read();
+        let entity = (cx as *const u64).add(1).cast::<[u64; 4]>().read();
         let handle = ((pane + fields.editor) as *const [u64; 4]).read_unaligned();
         let state = editor_state(fields, app, handle[0]);
         if state.is_null() {
@@ -274,7 +299,16 @@ pub(crate) unsafe fn remember(pane: usize, channel: u64, cx: usize) {
         if len > TEXT_LIMIT || pointer == 0 && len != 0 {
             return;
         }
-        (handle, std::slice::from_raw_parts(pointer as *const u8, len))
+        let selection = EDITS.get().map(|edits| {
+            let [start, end] = (state.add(edits.selection) as *const [usize; 2]).read_unaligned();
+            (start.min(end).min(len), start.max(end).min(len))
+        });
+        let bytes = if len == 0 {
+            &[]
+        } else {
+            std::slice::from_raw_parts(pointer as *const u8, len)
+        };
+        (handle, entity, bytes, selection)
     };
     let switched = {
         let mut panes = PANES.lock().unwrap_or_else(|error| error.into_inner());
@@ -283,9 +317,24 @@ pub(crate) unsafe fn remember(pane: usize, channel: u64, cx: usize) {
         }
         let seen = Instant::now();
         panes
-            .insert(handle[0], Pane { channel, handle, seen })
+            .insert(
+                handle[0],
+                Pane {
+                    channel,
+                    handle,
+                    pane,
+                    seen,
+                },
+            )
             .is_none_or(|pane| pane.channel != channel)
     };
+    note_draft(channel, bytes, switched);
+    if let Some((start, end)) = selection {
+        note_selection(channel, bytes, start, end);
+    }
+}
+
+fn note_draft(channel: u64, bytes: &[u8], switched: bool) {
     let mut drafts = DRAFTS.lock().unwrap_or_else(|error| error.into_inner());
     let changed = drafts
         .get(&channel)
@@ -311,6 +360,21 @@ pub(crate) unsafe fn remember(pane: usize, channel: u64, cx: usize) {
     gateway::emit("equicord:draft-change", &data);
 }
 
+fn note_selection(channel: u64, bytes: &[u8], start: usize, end: usize) {
+    {
+        let mut last = SELECTION.lock().unwrap_or_else(|error| error.into_inner());
+        if *last == (channel, start, end) {
+            return;
+        }
+        *last = (channel, start, end);
+    }
+    let selected = String::from_utf8_lossy(&bytes[start..end]);
+    gateway::emit(
+        "equicord:draft-selection",
+        &json!({ "channelId": channel.to_string(), "start": start, "selected": selected }).to_string(),
+    );
+}
+
 /// # Safety
 ///
 /// `app` is the App, on the main thread.
@@ -321,6 +385,18 @@ unsafe fn editor_state(fields: &Fields, app: usize, id: u64) -> *mut u8 {
         let lookup: extern "C-unwind" fn(usize, u32, u32) -> *mut u8 = std::mem::transmute(fields.lookup);
         lookup(app + fields.entities, id as u32, (id >> 32) as u32)
     }
+}
+
+/// Whether the entity `id` is still there. Phoenix panics when a released one is updated.
+///
+/// # Safety
+///
+/// `app` is Phoenix's App on its main thread.
+pub(crate) unsafe fn is_live(app: *mut c_void, id: u64) -> bool {
+    // SAFETY: the caller's promise.
+    FIELDS
+        .get()
+        .is_some_and(|fields| !unsafe { editor_state(fields, app as usize, id) }.is_null())
 }
 
 fn drafts() -> HashMap<u64, Draft> {
@@ -392,6 +468,18 @@ unsafe extern "C-unwind" fn in_editor(job: *const Job, state: *mut u8, _vtable: 
         let mut cx = [app as u64, id, counts, low, high];
         let (text, start, end) = match edit {
             Edit::Set(text) => (text, 0, usize::MAX),
+            Edit::Replace { start, found, text } => {
+                let Some(fields) = FIELDS.get() else { return };
+                let [pointer, len] = (state.add(fields.text) as *const [usize; 2]).read_unaligned();
+                let end = start + found.len();
+                if pointer == 0
+                    || end > len
+                    || std::slice::from_raw_parts((pointer + start) as *const u8, found.len()) != found.as_bytes()
+                {
+                    return;
+                }
+                (text, *start, end)
+            }
             Edit::Insert(text) => {
                 let range = match state.add(edits.marked_tag).read() {
                     0 => edits.selection,
@@ -408,11 +496,114 @@ unsafe extern "C-unwind" fn in_editor(job: *const Job, state: *mut u8, _vtable: 
     }
 }
 
-fn edit(args: &Value, edit: fn(String) -> Edit) -> Result<Value, String> {
-    let text = args[0]
-        .as_str()
+pub(crate) fn editor_offset() -> Option<usize> {
+    FIELDS.get().map(|fields| fields.editor)
+}
+
+fn attachments() -> PathBuf {
+    crate::home().join("cache").join("attachments")
+}
+
+// Phoenix reads a file when its message is sent, so another client that runs may still need its own for a while.
+fn clear_attachments(own: &std::path::Path) {
+    const KEPT: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+    let _ = std::fs::remove_dir_all(own);
+    for folder in std::fs::read_dir(attachments()).into_iter().flatten().flatten() {
+        let age = folder
+            .metadata()
+            .and_then(|data| data.modified())
+            .ok()
+            .and_then(|at| at.elapsed().ok());
+        if age.is_some_and(|age| age > KEPT) {
+            let _ = std::fs::remove_dir_all(folder.path());
+        }
+    }
+}
+
+/// `attachFiles([[name, base64], ...])`: adds files to the message box, as if they were picked.
+pub(crate) fn attach_files(args: &Value) -> Result<Value, String> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let files = args[0]
+        .as_array()
+        .filter(|files| (1..=MOST_FILES).contains(&files.len()))
+        .ok_or("attachFiles expects 1 to 10 files")?;
+    let channel = extensions::live_context().channel_id;
+    let handle = PANES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .values()
+        .filter(|pane| pane.channel == channel)
+        .max_by_key(|pane| pane.seen)
+        .map(|pane| pane.pane)
+        .ok_or("the open channel has no chat input")?;
+    let root = attachments().join(std::process::id().to_string());
+    if NEXT.load(Ordering::Relaxed) == 0 {
+        clear_attachments(&root);
+    }
+    let mut paths = Vec::new();
+    for file in files {
+        let name = file[0]
+            .as_str()
+            .filter(|name| {
+                !name.is_empty() && name.len() <= 200 && !name.contains(['/', '\\', ':', '\0']) && *name != ".."
+            })
+            .ok_or("a file has no usable name")?;
+        let bytes = crate::bridge::b64_decode(file[1].as_str().ok_or("a file has no content")?);
+        let folder = root.join(NEXT.fetch_add(1, Ordering::Relaxed).to_string());
+        let path = folder.join(name);
+        std::fs::create_dir_all(&folder)
+            .and_then(|()| std::fs::write(&path, bytes))
+            .map_err(|error| format!("a file could not be written: {error}"))?;
+        paths.push(path);
+    }
+    let queued = notifications::run_on_app(move |app| {
+        let (Some(fields), Some(update)) = (FIELDS.get(), open_channel::update_entity()) else {
+            return;
+        };
+        // SAFETY: run_on_app runs this on the main thread with the App. The lookup answers null for a closed pane.
+        if unsafe { editor_state(fields, app as usize, handle[0]) }.is_null() {
+            return crate::log("composer: the chat closed before its files were added");
+        }
+        let mut job = Attach { paths, handle };
+        // SAFETY: as in edit(), with the chat pane's own handle from its Context.
+        unsafe {
+            let update: extern "C-unwind" fn(
+                *mut c_void,
+                *const [u64; 4],
+                *const u8,
+                usize,
+                *mut Attach,
+                *const Vtable,
+            ) = std::mem::transmute(update);
+            update(app, &handle, PANE.as_ptr(), PANE.len(), &mut job, &IN_PANE);
+        }
+    });
+    if !queued {
+        return Err("nothing runs on the main thread yet".to_owned());
+    }
+    Ok(Value::Bool(true))
+}
+
+unsafe extern "C-unwind" fn in_pane(job: *mut Attach, pane: *mut c_void, _vtable: *const c_void, app: *mut c_void) {
+    // SAFETY: attach_files() keeps the job alive for the update, and Phoenix leases the pane to this closure.
+    let added = unsafe {
+        let [id, counts, low, high] = (*job).handle;
+        let mut cx = [app as u64, id, counts, low, high];
+        crate::patches::auto_zipper::add_files(pane, std::mem::take(&mut (*job).paths), (&raw mut cx).cast())
+    };
+    if !added {
+        crate::log("composer: Phoenix did not take the files");
+    }
+}
+
+fn text(arg: &Value) -> Result<String, String> {
+    arg.as_str()
         .filter(|text| text.len() <= TEXT_LIMIT)
-        .ok_or("the text is not a string of at most 32 KiB")?;
+        .map(str::to_owned)
+        .ok_or_else(|| "the text is not a string of at most 32 KiB".to_owned())
+}
+
+fn edit(edit: Edit) -> Result<Value, String> {
     let channel = extensions::live_context().channel_id;
     let handle = {
         let panes = PANES.lock().unwrap_or_else(|error| error.into_inner());
@@ -428,10 +619,7 @@ fn edit(args: &Value, edit: fn(String) -> Edit) -> Result<Value, String> {
         WAITING.fetch_sub(1, Ordering::AcqRel);
         return Err("too many chat input edits are waiting".to_owned());
     }
-    let mut job = Job {
-        edit: edit(text.to_owned()),
-        handle,
-    };
+    let mut job = Job { edit, handle };
     let queued = notifications::run_on_app(move |app| {
         WAITING.fetch_sub(1, Ordering::AcqRel);
         let (Some(fields), Some(update)) = (FIELDS.get(), open_channel::update_entity()) else {
@@ -491,8 +679,16 @@ pub fn install(image: &Image) -> String {
     let edits = match (locate_edits(image, fields.text), open_channel::update_entity()) {
         (Ok(edits), Some(_)) => {
             let edits = EDITS.get_or_init(|| edits);
-            natives::register("insertText", |args| edit(args, Edit::Insert));
-            natives::register("setDraft", |args| edit(args, Edit::Set));
+            natives::register("insertText", |args| edit(Edit::Insert(text(&args[0])?)));
+            natives::register("setDraft", |args| edit(Edit::Set(text(&args[0])?)));
+            natives::register("replaceInDraft", |args| {
+                let start = args[0].as_u64().filter(|&start| start <= TEXT_LIMIT as u64);
+                edit(Edit::Replace {
+                    start: start.ok_or("the start is not a byte of the draft")? as usize,
+                    found: text(&args[1])?,
+                    text: text(&args[2])?,
+                })
+            });
             format!("edits through {:#x}", edits.replace - image.base)
         }
         (Ok(_), None) => "no edits, update_entity was not found".to_owned(),

@@ -250,7 +250,9 @@ extern "C" fn eq_hover_bar_pre(props: *mut u8) {
         if crate::api::settings_model::get_or("plugins.ShowAllMessageButtons.noQuickReacts", true) {
             *props.add(49) = 0;
         }
-        if crate::api::settings_model::get_or("plugins.ShowAllMessageButtons.noShiftDelete", true)
+        // On x86-64 the plugin has Phoenix draw all of its buttons.
+        if cfg!(target_arch = "aarch64")
+            && crate::api::settings_model::get_or("plugins.ShowAllMessageButtons.noShiftDelete", true)
             && *props.add(69) != 0
         {
             *props.add(52) = 1;

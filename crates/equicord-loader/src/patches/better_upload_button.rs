@@ -66,10 +66,17 @@ pub fn locate_better_upload_button(image: &Image) -> Result<usize, String> {
     }
 }
 
+// Phoenix's button only hears the left button, so Shift stands in for Vencord's right click.
+fn shift_held() -> bool {
+    let mut click = serde_json::Value::Null;
+    crate::plugin_api::extensions::add_click_modifiers(&mut click);
+    click["shiftKey"] == true
+}
+
 extern "C" fn upload_button_click_count(click_count: usize) -> usize {
     if settings_model::get_or("plugins.BetterUploadButton.enabled", false) {
         match click_count {
-            1 => 2,
+            1 if !shift_held() => 2,
             2 => 1,
             other => other,
         }

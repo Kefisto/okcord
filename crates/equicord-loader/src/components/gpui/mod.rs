@@ -1815,7 +1815,8 @@ pub(crate) fn composer_controls_pinned() -> bool {
 
 pub(crate) fn redraw_workspace() {
     let app = click_app();
-    if app.is_null() {
+    // A click's App is there for every thread to see, but only the main thread may use it.
+    if app.is_null() || !crate::components::settings::on_ui_thread() {
         let _ = crate::plugin_api::notifications::on_app(Gpui::notify_current_view);
     } else {
         Gpui::notify_current_view(app);
