@@ -1,5 +1,4 @@
 import { isPluginEnabled } from "@api/PluginManager";
-import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { UserStore, WindowStore } from "@api/Stores";
 import { spotifyPlayer } from "@api/UI";
@@ -8,6 +7,7 @@ import { Devs } from "@utils/constants";
 import { log } from "@utils/Logger";
 import { openModal } from "@utils/modal";
 import { openExternal, setSpotifyPlayer, showToast } from "@utils/native";
+import { spotifyConnection, spotifyToken } from "@utils/spotify";
 import definePlugin, { OptionType } from "@utils/types";
 
 const PLAYER = "https://api.spotify.com/v1/me/player";
@@ -90,14 +90,14 @@ async function getToken(): Promise<string | null> {
     tokenAt = Date.now();
     const current = session;
     if (connectionId === undefined) {
-        const { body } = await RestAPI.get<{ type: string; id: string; revoked?: boolean; }[]>({ url: "/users/@me/connections" });
+        const connection = await spotifyConnection();
         if (current !== session) return null;
-        connectionId = body.find(({ type, revoked }) => type === "spotify" && !revoked)?.id ?? null;
+        connectionId = connection;
     }
     if (connectionId === null) return null;
-    const { body } = await RestAPI.get<{ access_token: string; }>({ url: `/users/@me/connections/spotify/${encodeURIComponent(connectionId)}/access-token` });
+    const token = await spotifyToken(connectionId);
     if (current !== session) return null;
-    return accessToken = body.access_token;
+    return accessToken = token;
 }
 
 async function request(method: "GET" | "PUT" | "POST", route: string, query: Record<string, string | number | boolean> = {}) {

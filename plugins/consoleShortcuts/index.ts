@@ -1,12 +1,14 @@
 import { PlainSettings, Settings, SettingsStore } from "@api/Settings";
-import { ChannelStore, GuildStore, MessageStore, PresenceStore, RelationshipStore, SelectedChannelStore, UserStore } from "@api/Stores";
+import * as Stores from "@api/Stores";
 import { Devs } from "@utils/constants";
 import { openModal } from "@utils/modal";
-import { getDebugInfo, relaunch, toggleDevTools } from "@utils/native";
+import { getDebugInfo, relaunch, setExperiment, showToast, toggleDevTools } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const MAX_OUTPUT = 20_000;
 const MAX_ENTRIES = 50;
+
+const { ChannelStore, GuildStore, MessageStore, PresenceStore, RelationshipStore, SelectedChannelStore, UserStore } = Stores;
 
 const channelId = () => SelectedChannelStore.getChannelId() ?? undefined;
 const channel = () => {
@@ -39,9 +41,16 @@ const getters: Record<string, () => unknown> = {
     PlainSettings: () => PlainSettings,
 };
 
+/** Experiments set from the console, taken back when the plugin stops. */
+const experiments = new Set<string>();
+
 const values: Record<string, unknown> = {
+    // UserStore, ChannelStore and the others, as webpack's common modules have them.
+    ...Stores,
+    Stores: { ...equicord.stores, ...Stores },
+    findStore: (name: string) => (Stores as Record<string, unknown>)[name],
     openModal,
-    Stores: equicord.stores,
+    showToast,
     RestAPI: equicord.RestAPI,
     Api: equicord,
     UI: equicord.ui,
@@ -66,6 +75,13 @@ const values: Record<string, unknown> = {
     Native: equicord.native,
     toggleDevTools: () => toggleDevTools?.(),
     restart: () => relaunch?.(),
+    reload: () => relaunch?.(),
+    setExperiment(id: string, bucket: number | null) {
+        if (!setExperiment) throw new Error("Discord's experiments were not found on this build");
+        setExperiment(id, bucket);
+        if (bucket === null) experiments.delete(id);
+        else experiments.add(id);
+    },
     preEnable: (plugin: string) => Settings.plugins[plugin].enabled = true,
 };
 
@@ -196,5 +212,7 @@ definePlugin({
     stop() {
         for (const key of installed.splice(0)) delete global[key];
         delete global.$_;
+        for (const id of experiments) setExperiment?.(id, null);
+        experiments.clear();
     },
 });

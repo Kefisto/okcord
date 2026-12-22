@@ -1333,7 +1333,7 @@
         else if (typeof result?.content === "string" && result.content && command.inputType !== ApplicationCommandInputType.BUILT_IN) {
             request("POST")({
                 url: `/channels/${encodeURIComponent(message.channelId)}/messages`,
-                body: { content: result.content },
+                body: { content: result.content, ...(message.messageReference && { message_reference: message.messageReference }) },
             }).catch(error => commandFailed(command, message.channelId, error));
         }
     };

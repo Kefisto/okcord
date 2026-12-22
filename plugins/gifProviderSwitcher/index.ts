@@ -1,3 +1,4 @@
+import { ApplicationCommandInputType, ApplicationCommandOptionType, findOption, sendBotMessage } from "@api/Commands";
 import { addGifPickerButton, updateGifPickerButton } from "@api/GifPicker";
 import { RestAPI } from "@api/RestAPI";
 import { isPluginEnabled } from "@api/PluginManager";
@@ -7,6 +8,7 @@ import { getLegacyUserSetting } from "@api/UserSettings";
 import { Devs } from "@utils/constants";
 import { insertTextIntoChatInputBox } from "@utils/discord";
 import { log } from "@utils/Logger";
+import { openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { readPublicKlipyGifs } from "./klipyWeb";
@@ -40,6 +42,7 @@ const GIPHY_KEY = "Gc7131jiJuvI7IdN0HZ1D7nh0ow5BU6g";
 const MAX_PAGE_SIZE = 50;
 const KLIPY_PREVIEW_FORMAT = "tinywebp";
 const KLIPY_PAGE_SIZE = 20;
+const COMMAND_RESULTS = 20;
 const klipyRetryAt = new Map<string, number>();
 
 class KlipyRateLimited extends Error {
@@ -476,19 +479,68 @@ async function onPickerAction(event: Equicord.UiClickEvent): Promise<void> {
         showToast?.("Could not find the channel to send this GIF.", "critical");
         return;
     }
-    const term = pickerQuery.trim();
+    await sendGif(item, pickerQuery.trim(), channelId);
+}
+
+async function sendGif(item: GifItem, term: string, channelId: string, reply?: Equicord.OutgoingMessage["messageReference"]): Promise<void> {
     if (isPluginEnabled("GifPaste")) {
         insertTextIntoChatInputBox(`${item.url} `);
         registerShare(item, term);
         return;
     }
     try {
-        const res = await RestAPI.post({ url: "/channels/" + channelId + "/messages", body: { content: item.url } });
+        const res = await RestAPI.post({
+            url: "/channels/" + channelId + "/messages",
+            body: { content: item.url, ...(reply && { message_reference: reply }) },
+        });
         if (!res.ok) throw new Error("GIF send failed");
         registerShare(item, term);
     } catch {
         showToast?.("Could not send GIF.", "critical");
     }
+}
+
+/** Phoenix's own /gif stays with Klipy, this one searches the chosen providers. */
+async function searchFromCommand(term: string, channelId: string, reply: Equicord.OutgoingMessage["messageReference"]): Promise<void> {
+    const chosen = selectedProviders();
+    const settled = await Promise.allSettled(chosen.map(provider => searchProvider(provider, term, COMMAND_RESULTS)));
+    if (!active) return;
+    for (const [index, page] of settled.entries()) {
+        if (page.status === "rejected") reportProviderFailure(chosen[index], page.reason);
+    }
+    const items = interleave(settled, COMMAND_RESULTS);
+    if (!items.length) {
+        sendBotMessage(channelId, { content: "No GIFs match your search." });
+        return;
+    }
+    const modal = openModal({
+        title: term,
+        size: "lg",
+        body: {
+            type: "scroll",
+            id: "tenor-results",
+            maxHeight: 480,
+            children: [{
+                type: "row",
+                wrap: true,
+                gap: 8,
+                children: items.map((item, index) => ({
+                    type: "row" as const,
+                    radius: 8,
+                    overflowHidden: true,
+                    hover: true,
+                    action: `pick:${index}`,
+                    children: [{ type: "image" as const, src: item.preview ?? item.url, width: 160, height: 120, radius: 8 }],
+                })),
+            }],
+        },
+        onAction(action) {
+            const item = action.startsWith("pick:") ? items[Number(action.slice("pick:".length))] : undefined;
+            if (!item) return;
+            modal.close();
+            void sendGif(item, term, channelId, reply);
+        },
+    });
 }
 
 const settings = definePluginSettings({
@@ -530,6 +582,14 @@ definePlugin({
     authors: [Devs.Lunascape, Devs.Ven],
     isVencord: true,
     settings,
+
+    commands: [{
+        name: "tenor",
+        description: "Search Animated GIFs on the Web",
+        inputType: ApplicationCommandInputType.BUILT_IN,
+        options: [{ name: "query", description: "Search for a GIF", type: ApplicationCommandOptionType.STRING, required: true }],
+        execute: (options, { channel, messageReference }) => searchFromCommand(findOption(options, "query", ""), channel.id, messageReference),
+    }],
 
     start() {
         active = true;

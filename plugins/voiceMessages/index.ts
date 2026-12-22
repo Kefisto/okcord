@@ -2,15 +2,17 @@ import { playAudio } from "@api/AudioPlayer";
 import { addContextMenuItem } from "@api/ContextMenu";
 import { pickFiles } from "@api/Files";
 import { RestAPI } from "@api/RestAPI";
-import { ChannelStore, PermissionStore } from "@api/Stores";
+import { ChannelStore, MessageStore, PermissionStore } from "@api/Stores";
 import { Devs, PermissionsBits } from "@utils/constants";
 import { log } from "@utils/Logger";
 import { openModal } from "@utils/modal";
-import { showToast, voiceRecorder } from "@utils/native";
+import { setExperiment, showToast, voiceRecorder } from "@utils/native";
 import definePlugin from "@utils/types";
 import { uploadFiles } from "@utils/upload";
 
 const IS_VOICE_MESSAGE = 1 << 13;
+/** Phoenix's own recorder, with the microphone, noise suppression and echo cancellation of its voice settings. */
+const RECORDING_EXPERIMENT = "2026-09-desktop-voice-message-recording";
 const OGG_OPUS = "audio/ogg; codecs=opus";
 const EMPTY_WAVEFORM = "AAAAAAAAAAAA";
 
@@ -19,6 +21,12 @@ interface Clip {
     type: string;
     waveform: string;
     duration: number;
+}
+
+interface Reply {
+    messageId: string;
+    guildId?: string | null;
+    mention: boolean;
 }
 
 interface Result {
@@ -33,6 +41,8 @@ const TYPES: Record<string, string> = {
 };
 
 let closeModal: (() => void) | null = null;
+/** The last reply started in each channel since you sent something there. Phoenix does not say when one is dropped. */
+const replies = new Map<string, Reply>();
 
 const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
 const sleep = (ms: number) => new Promise<void>(resolve => { setTimeout(() => resolve(), ms); });
@@ -56,7 +66,7 @@ function canSend(channelId: string | undefined): boolean {
     return !!channelId && (!channel?.guild_id || PermissionStore.can(PermissionsBits.SEND_VOICE_MESSAGES, channel) && PermissionStore.can(PermissionsBits.SEND_MESSAGES, channel));
 }
 
-async function send(channelId: string, { audio, waveform, duration }: Clip): Promise<void> {
+async function send(channelId: string, { audio, waveform, duration }: Clip, reply?: Reply): Promise<void> {
     showToast?.("Now sending voice message... Please be patient");
     try {
         const bytes = Uint8Array.from(atob(audio), char => char.charCodeAt(0));
@@ -70,8 +80,13 @@ async function send(channelId: string, { audio, waveform, duration }: Clip): Pro
                 sticker_ids: [],
                 type: 0,
                 attachments: [{ ...file, waveform, duration_secs: duration }],
+                ...(reply && {
+                    message_reference: { channel_id: channelId, message_id: reply.messageId, ...(reply.guildId && { guild_id: reply.guildId }) },
+                    allowed_mentions: { parse: ["users", "roles", "everyone"], replied_user: reply.mention },
+                }),
             },
         });
+        if (reply) replies.delete(channelId);
     } catch (e) {
         log.error("Failed to send a voice message", e);
         showToast?.("Failed to upload voice message", "critical");
@@ -87,6 +102,9 @@ function openRecorder(channelId: string): void {
     let player: Equicord.AudioPlayer | null = null;
     let timer: number | undefined;
     let open = true;
+    const reply = replies.get(channelId);
+    const author = reply && MessageStore.getMessage(channelId, reply.messageId)?.author;
+    let replying = Boolean(reply);
 
     const stopPlaying = () => {
         player?.delete();
@@ -120,6 +138,13 @@ function openRecorder(channelId: string): void {
                     { type: "text", text: status(), color: "muted" },
                 ],
             },
+            ...(reply ? [{
+                type: "switch" as const,
+                id: "vmsg-reply",
+                label: `Send as a reply to ${author?.global_name ?? author?.username ?? "the message you picked"}`,
+                value: replying,
+                action: "reply",
+            }] : []),
             ...(error ? [{ type: "text" as const, text: error, color: "danger" }] : []),
             ...(clip && clip.type !== OGG_OPUS ? [{
                 type: "notice" as const,
@@ -198,8 +223,11 @@ function openRecorder(channelId: string): void {
                     });
                 }
                 redraw();
+            } else if (action === "reply") {
+                replying = !replying;
+                redraw();
             } else if (action === "send" && clip && state === "idle") {
-                void send(channelId, clip);
+                void send(channelId, clip, replying ? reply : undefined);
                 modal.close();
                 dispose();
             }
@@ -223,7 +251,23 @@ definePlugin({
     isVencord: true,
     isModified: true,
 
+    settingsAboutComponent: () => setExperiment ? {
+        type: "text",
+        text: "The upload menu also gets Discord's own Record Voice Message. It uses the microphone, noise suppression and echo cancellation of your voice settings.",
+    } : null,
+
+    gatewayBefore: {
+        "equicord:reply-before"({ channelId, messageId, guildId, mention }: { channelId: string; } & Reply) {
+            replies.set(channelId, { messageId, guildId, mention });
+        },
+    },
+
+    onBeforeMessageSend(channelId) {
+        replies.delete(channelId);
+    },
+
     start() {
+        setExperiment?.(RECORDING_EXPERIMENT, 1);
         removeMenu = addContextMenuItem("channel-attach", {
             icon: "icons/Microphone.svg",
             id: "vc-send-vmsg",
@@ -239,5 +283,7 @@ definePlugin({
         closeModal?.();
         removeMenu?.();
         removeMenu = null;
+        replies.clear();
+        setExperiment?.(RECORDING_EXPERIMENT, null);
     },
 });

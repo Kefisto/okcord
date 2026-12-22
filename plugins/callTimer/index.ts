@@ -2,6 +2,7 @@ import { definePluginSettings } from "@api/Settings";
 import { UserStore, VoiceStateStore } from "@api/Stores";
 import { addUserAreaButton, updateUserAreaButton } from "@api/UserArea";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { setVoicePanelPrefix } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const TIMER_ID = "call-timer";
@@ -63,16 +64,18 @@ function clearTimer(): void {
     interval = undefined;
     removeTimer?.();
     removeTimer = undefined;
+    setVoicePanelPrefix?.(null);
 }
 
 function draw(): void {
     const me = UserStore.getCurrentUser()?.id;
     const at = running && me ? connectedAt(String(me)) : null;
     if (at === null) return clearTimer();
+    interval ??= setInterval(draw, 1000);
+    if (setVoicePanelPrefix?.(elapsed(at))) return;
     const node: Equicord.UiNode = { type: "text", text: elapsed(at), size: 12, color: "muted" };
     if (removeTimer) updateUserAreaButton(TIMER_ID, { node });
     else removeTimer = addUserAreaButton(TIMER_ID, { node });
-    interval ??= setInterval(draw, 1000);
 }
 
 definePlugin({
