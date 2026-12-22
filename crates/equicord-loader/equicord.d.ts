@@ -984,6 +984,16 @@ declare namespace Equicord {
         drawnWithin?(messageId: string, ms: number): boolean;
         /** Opens the editor on your own message. False when the channel is not open. */
         editMessage?(channelId: string, messageId: string): boolean;
+        /** Opens Phoenix's Forward dialog for a message of an open channel. */
+        forwardMessage?(channelId: string, messageId: string): boolean;
+        /** Opens the thread of a message in an open channel, or the form to start one. */
+        openMessageThread?(channelId: string, messageId: string): boolean;
+        /** Opens Phoenix's report dialog for a message of an open channel. Windows only for now, like the two below. */
+        reportMessage?(channelId: string, messageId: string): boolean;
+        /** Ends the reply that waits in a channel's message box. */
+        closeReply?(channelId: string): boolean;
+        /** Closes the editor on a message without saving. */
+        closeEditor?(channelId: string): boolean;
         /** There when a before handler of "equicord:reply-before" is asked about each reply that starts, with
          * { messageId, channelId, guildId, authorId, mention, toggle }. Return it with mention or toggle changed. */
         asksBeforeReply?(): boolean;
@@ -1030,6 +1040,14 @@ declare namespace Equicord {
         setSuggestedServerEmojis?(shown: "onlyUnicode" | "currentServer" | "all"): void;
         /** Suggests these emoji first, by id or for the others by name or character. Null for Phoenix's order. */
         setFavoriteEmojisFirst?(emojis: readonly string[] | null): void;
+        /** Keeps a picked sticker in the message box, as Phoenix does for one it shows there itself, in place of sending it. */
+        holdPickedStickers?(enabled: boolean): void;
+        /** Has draftUploads kept current, and "equicord:draft-uploads" sent with { channelId, count } when files are added to a
+         * message box or taken out. */
+        watchDraftUploads?(enabled: boolean): void;
+        /** The files that wait in a channel's message box. `url` shows a picture among them in a local message, for as long
+         * as it waits. Windows only for now. */
+        draftUploads?(channelId: string): { id: string; filename: string; url: string; size: number; width: number | null; height: number | null; }[];
         /** Whether reaction pickers open with Super Reaction on. For accounts with Nitro. */
         setSuperReactByDefault?(enabled: boolean): void;
         /** How many quick reactions the bar over a message has, up to 42. Null for Phoenix's three. */
@@ -1043,8 +1061,9 @@ declare namespace Equicord {
         /** Sends "equicord:reaction-shown" with { channelId, messageId, emoji, burst } once for each reaction drawn. The
          * emoji is its id, or its text when it is not custom. */
         watchReactions?(enabled: boolean): void;
-        /** The avatars drawn in a reaction button. False when it was not drawn yet. */
-        setReactors?(messageId: string, emoji: string, burst: boolean, avatars: string[]): boolean;
+        /** The avatars drawn in a reaction button. False when it was not drawn yet. With `clickable` a click on one sends
+         * "equicord:reactor-click" with { messageId, userId } and does not react. */
+        setReactors?(messageId: string, emoji: string, burst: boolean, users: { id: string; avatar: string; }[], clickable?: boolean): boolean;
     }
 
     type DataStoreKey = string | number | Date | DataStoreKey[];

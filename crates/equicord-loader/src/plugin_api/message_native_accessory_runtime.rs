@@ -126,7 +126,11 @@ enum HostedContent {
     ))]
     Nickname(Vec<crate::plugin_api::nickname_icons::Icon>),
     Popover(Vec<ExtensionEntry>, RowIds),
+    Drawn(Draw),
 }
+
+/// Draws a view each time it is rendered, on the UI thread.
+pub(crate) type Draw = Box<dyn Fn(&Gpui) -> gpui::Div>;
 
 #[repr(C)]
 struct HostedView {
@@ -225,6 +229,10 @@ unsafe extern "C-unwind" fn eq_accessory_render(
         }
         HostedContent::Icon(path, size, color) => {
             g.into_any(g.hover_icon(path, *size, *color, *color), out.cast());
+            return out;
+        }
+        HostedContent::Drawn(draw) => {
+            g.into_any(draw(&g), out.cast());
             return out;
         }
         HostedContent::Popover(entries, row) => {
@@ -335,6 +343,11 @@ pub(crate) fn append_nickname_icons(node: usize, icons: Vec<crate::plugin_api::n
 
 pub(crate) fn append_icon(node: usize, path: &'static str, size: f32, color: [f32; 4]) -> usize {
     append_view(node, HostedContent::Icon(path, size, color))
+}
+
+/// Puts what `draw` draws behind the children of a native element. Without support for that the element stays as it is.
+pub(crate) fn append_drawn(node: usize, draw: Draw) -> usize {
+    append_view(node, HostedContent::Drawn(draw))
 }
 
 fn append_view(node: usize, content: HostedContent) -> usize {

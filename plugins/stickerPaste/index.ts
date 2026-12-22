@@ -4,13 +4,14 @@ import { isPluginEnabled } from "@api/PluginManager";
 import { RestAPI } from "@api/RestAPI";
 import { ChannelStore, GuildStore, SelectedChannelStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
-import { showToast } from "@utils/native";
+import { holdPickedStickers, showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const BUTTON = "sticker-paste";
 const MESSAGES = /^\/channels\/(\d+)\/messages(?:\?|$)/;
 
-// Phoenix sends a picked sticker at once, so the send is held here and the sticker goes out with your next message.
+// Phoenix has its own way to keep a sticker in the message box. Where that is not found the send is held here, and the
+// sticker goes out with your next message.
 const held = new Map<string, string[]>();
 let shown = false;
 
@@ -76,7 +77,12 @@ definePlugin({
     authors: [Devs.ImBanana],
     isVencord: true,
 
+    start() {
+        holdPickedStickers?.(true);
+    },
+
     stop() {
+        holdPickedStickers?.(false);
         held.clear();
         shown = false;
     },
@@ -88,7 +94,7 @@ definePlugin({
     },
 
     onBeforeMessageSend(channelId, message, { stickerIds, uploads }) {
-        if (!stickerIds.length || message.content.trim() || uploads.length || goesToFakeNitro(channelId, stickerIds)) return;
+        if (holdPickedStickers || !stickerIds.length || message.content.trim() || uploads.length || goesToFakeNitro(channelId, stickerIds)) return;
         held.set(channelId, [...stickerIds]);
         removeCancelledMessage(channelId, message);
         showHeld(channelId);

@@ -4,7 +4,7 @@ import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, MessageStore, PermissionStore, RelationshipStore } from "@api/Stores";
 import { getUserAvatarUrl } from "@utils/avatars";
 import { Devs, PermissionsBits } from "@utils/constants";
-import { setReactors, watchReactions } from "@utils/native";
+import { openUserProfile, setReactors, watchReactions } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const MAX_REACTIONS = 1000;
@@ -28,8 +28,7 @@ const settings = definePluginSettings({
         description: "While this is enabled, clicking a reacting user's avatar will open their profile instead of adding the reaction",
         type: OptionType.BOOLEAN,
         default: true,
-        // The avatars are part of Phoenix's reaction button and click like it.
-        hidden: true,
+        onChange: showAll,
     },
     reactionLimit: {
         description: "Only show for messages with at most this many reactions",
@@ -73,7 +72,7 @@ function show(reaction: Reaction): void {
     }
     const { reactorLimit } = settings.store;
     if (reactorLimit && users.length > reactorLimit) users = [];
-    setReactors?.(reaction.messageId, reaction.emoji, reaction.burst, users.map(([, avatar]) => avatar));
+    setReactors?.(reaction.messageId, reaction.emoji, reaction.burst, users.map(([id, avatar]) => ({ id, avatar })), settings.store.clickableAvatars);
 }
 
 function showAll(): void {
@@ -153,6 +152,10 @@ definePlugin({
             }
             if (reaction.users) show(reaction);
             else enqueue(reaction);
+        },
+        "equicord:reactor-click"({ messageId, userId }: { messageId: string; userId: string; }) {
+            const channelId = [...reactions.values()].find(reaction => reaction.messageId === messageId)?.channelId;
+            openUserProfile?.(userId, channelId && ChannelStore.getChannel(channelId)?.guild_id);
         },
         MESSAGE_REACTION_ADD(data: any) {
             const reaction = reactions.get(keyOf(data.message_id, emojiOf(data.emoji), data.burst === true));

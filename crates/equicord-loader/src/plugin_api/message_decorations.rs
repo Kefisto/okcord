@@ -38,7 +38,6 @@ mod native_accessories;
 #[path = "message_header.rs"]
 mod header;
 
-pub(crate) use native_accessories::runtime::append_icon;
 #[cfg(any(
     all(target_arch = "x86_64", any(windows, target_os = "linux")),
     all(target_os = "macos", target_arch = "aarch64")
@@ -46,6 +45,7 @@ pub(crate) use native_accessories::runtime::append_icon;
 pub(crate) use native_accessories::runtime::append_nickname_icons;
 #[cfg(any(target_arch = "x86_64", all(target_os = "macos", target_arch = "aarch64")))]
 pub(crate) use native_accessories::runtime::hosts_views;
+pub(crate) use native_accessories::runtime::{append_drawn, append_icon};
 
 static MESSAGE_ROW_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static ROW_THEME_TRAMP: AtomicUsize = AtomicUsize::new(0);

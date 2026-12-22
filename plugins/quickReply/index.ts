@@ -3,7 +3,7 @@ import { isPluginEnabled } from "@api/PluginManager";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, MessageStore, PermissionStore, RelationshipStore, SelectedChannelStore, UserStore } from "@api/Stores";
 import { Devs, PermissionsBits } from "@utils/constants";
-import { drawnWithin, editMessage, openChannel, replyToMessage } from "@utils/native";
+import { closeEditor, closeReply, drawnWithin, editMessage, openChannel, replyToMessage } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const MentionOptions = {
@@ -82,14 +82,20 @@ function onKeydown(event: KeyboardEvent): void {
 
     if (event.shiftKey) {
         const message = nextMessage(channelId, editing, up, true);
-        // Phoenix keeps the editor or reply open at the end of the list, so the place in it stays too.
-        if (!message) return;
+        if (!message) {
+            // Where the editor can't be closed it stays open, and so does the place in the list.
+            if (closeEditor?.(channelId)) editing = null;
+            return;
+        }
         editing = message.id;
         if (editMessage?.(channelId, message.id)) jumpIfOffScreen(channel, message.id);
         return;
     }
     const message = nextMessage(channelId, replyingTo, up, false);
-    if (!message) return;
+    if (!message) {
+        if (closeReply?.(channelId)) replyingTo = null;
+        return;
+    }
     replyingTo = message.id;
     const { shouldMention } = settings.store;
     const replied = replyToMessage?.(channelId, message.id, shouldMention === MentionOptions.NO_REPLY_MENTION_PLUGIN

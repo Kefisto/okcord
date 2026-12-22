@@ -23,6 +23,12 @@ fn reset_actions() {
     gpui::surface_hooks::reset_composer_actions();
 }
 
+/// The channel of the composer that is being drawn, or was last.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn composer_channel() -> u64 {
+    COMPOSER_CHANNEL.load(Ordering::Relaxed)
+}
+
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) fn composer_state_changed() {
     let view = ACTIONS_VIEW.load(Ordering::Relaxed);
@@ -1183,6 +1189,7 @@ extern "C-unwind" fn compose(out: usize, pane: usize, channel: u64, a: usize, b:
     let _ = std::panic::catch_unwind(|| unsafe {
         super::composer::remember(pane, channel, c);
         crate::chat::pane::remember(channel, c);
+        crate::chat::uploads::remember(channel, c);
     });
     built
 }

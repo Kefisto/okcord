@@ -6,6 +6,7 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::ffi::c_void;
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -13,9 +14,10 @@ use std::sync::{Mutex, OnceLock};
 use serde_json::{Value, json};
 
 use crate::api::SharedString;
-use crate::components::gpui::Gpui;
+use crate::components::gpui::{self, Gpui};
 use crate::patches::better_activities::{self, Child};
 use crate::patches::locate::functions_referencing;
+use crate::plugin_api::message_decorations;
 use crate::plugins::natives;
 use crate::utils::arguments;
 use crate::utils::flow::{self, Holder};
@@ -31,6 +33,7 @@ const MOST_REACTIONS: usize = 2048;
 const MOST_AVATARS: usize = 5;
 const AVATAR: f32 = 16.0;
 const FONT_SIZE: f32 = 11.0;
+const MUTED: [f32; 4] = [0.61, 0.05, 0.62, 1.0];
 
 static BUTTON: AtomicUsize = AtomicUsize::new(0);
 static CONTENTS: AtomicUsize = AtomicUsize::new(0);
@@ -50,9 +53,17 @@ struct Reaction {
     burst: bool,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct Reactor {
+    user: u64,
+    avatar: String,
+}
+
 #[derive(Default)]
 struct Shown {
-    avatars: Vec<String>,
+    reactors: Vec<Reactor>,
+    /// A click on one opens the user in place of reacting.
+    clickable: bool,
     more: usize,
     /// The views that drew the button, to draw again when the avatars arrive.
     views: Vec<u64>,
@@ -152,9 +163,19 @@ extern "C-unwind" fn contents(row: usize, parts: usize) -> usize {
     let original: Contents = unsafe { std::mem::transmute(CONTENTS.load(Ordering::Acquire)) };
     let row = original(row, parts);
     let Some(reaction) = BUILDING.take() else { return row };
-    let (avatars, more) =
-        shown(|shown| shown.get(&reaction).map(|shown| (shown.avatars.clone(), shown.more))).unwrap_or_default();
-    let Some(native) = better_activities::native().filter(|_| row != 0 && !avatars.is_empty()) else {
+    let (reactors, clickable, more) = shown(|shown| {
+        let shown = shown.get(&reaction)?;
+        Some((shown.reactors.clone(), shown.clickable, shown.more))
+    })
+    .unwrap_or_default();
+    if row == 0 || reactors.is_empty() {
+        return row;
+    }
+    if message_decorations::hosts_views() {
+        let message = reaction.message;
+        return message_decorations::append_drawn(row, Box::new(move |g| draw(g, message, &reactors, clickable, more)));
+    }
+    let Some(native) = better_activities::native() else {
         return row;
     };
     // SAFETY: the row is an owned element, which takes over the new line and is handed back.
@@ -164,8 +185,8 @@ extern "C-unwind" fn contents(row: usize, parts: usize) -> usize {
             style.px::<1>(style.layout.padding + 24, 6.0);
             style.flex_shrink(0.0);
         });
-        for url in &avatars {
-            line = native.push_picture(line, SharedString::owned(url), AVATAR * scale);
+        for reactor in &reactors {
+            line = native.push_picture(line, SharedString::owned(&reactor.avatar), AVATAR * scale);
         }
         if more > 0 {
             let text = native.styled(native.line(0.0), |style| {
@@ -176,6 +197,33 @@ extern "C-unwind" fn contents(row: usize, parts: usize) -> usize {
         }
         native.push_element(row, line)
     }
+}
+
+fn draw(g: &Gpui, message: u64, reactors: &[Reactor], clickable: bool, more: usize) -> gpui::Div {
+    let mut line = g.style(g.flex(g.div()), |style| {
+        style.put(style.layout.align_items, 4u8);
+        style.px::<2>(style.layout.gap, 2.0);
+        style.px::<1>(style.layout.padding + 24, 6.0);
+        style.flex_shrink(0.0);
+    });
+    for reactor in reactors {
+        let mut avatar = g.rounded_image(&reactor.avatar, AVATAR);
+        if clickable {
+            avatar = g.attach_kept_click_ids(avatar, [message, reactor.user], clicked);
+        }
+        line = g.child(line, avatar);
+    }
+    if more > 0 {
+        line = g.child(line, g.text(&format!("+{more}"), FONT_SIZE, 500.0, MUTED));
+    }
+    line
+}
+
+fn clicked([message, user]: [u64; 2], _app: *mut c_void) {
+    crate::bridge::dispatch_event(
+        "equicord:reactor-click",
+        json!({ "messageId": message.to_string(), "userId": user.to_string() }),
+    );
 }
 
 fn redraw(views: Vec<u64>) {
@@ -195,19 +243,26 @@ fn set_reactors(args: &Value) -> Result<Value, String> {
             .to_owned(),
         burst: args[2] == true,
     };
-    let avatars: Vec<String> = args[3]
+    let reactors: Vec<Reactor> = args[3]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(Value::as_str)
-        .filter(|url| url.starts_with("https://cdn.discordapp.com/"))
-        .map(str::to_owned)
+        .filter_map(|reactor| {
+            Some(Reactor {
+                user: super::id(&reactor["id"])?,
+                avatar: reactor["avatar"]
+                    .as_str()
+                    .filter(|url| url.starts_with("https://cdn.discordapp.com/"))?
+                    .to_owned(),
+            })
+        })
         .collect();
     let views = shown(|shown| {
         let entry = shown.get_mut(&reaction)?;
-        entry.more = avatars.len().saturating_sub(MOST_AVATARS);
-        entry.avatars = avatars;
-        entry.avatars.truncate(MOST_AVATARS);
+        entry.more = reactors.len().saturating_sub(MOST_AVATARS);
+        entry.reactors = reactors;
+        entry.reactors.truncate(MOST_AVATARS);
+        entry.clickable = args[4] == true;
         Some(entry.views.clone())
     });
     let known = views.is_some();
