@@ -1,18 +1,24 @@
-//! Who types in a channel, on its row in the channel list. Phoenix builds a row with one function that borrows the
-//! row's state and hands back a GPUI element, which goes under the indicator here.
+//! What plugins draw on a row of the channel list: who types there, a dimmed look and an icon on the right.
+//!
+//! Phoenix has two builders for a row. The list builds its text channels as leyline elements, and rows with a view of
+//! their own as GPUI elements. Both borrow the same state, which starts with what the row shows and has the channel's
+//! id in it.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ops::ControlFlow;
-use std::sync::Mutex;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
+use crate::api::SharedString;
 use crate::components::gpui::{self, Div, Gpui};
+use crate::components::theme_engine::hsl_to_rgba_u32;
+use crate::patches::better_activities;
 use crate::patches::locate::functions_referencing;
+use crate::plugin_api::member_list_decorators::rows::with_tooltip;
 use crate::plugins::natives;
 use crate::utils::arguments;
 use crate::utils::flow::{self, Holder};
@@ -21,16 +27,23 @@ use crate::utils::image::Image;
 use crate::utils::ops::Op;
 
 const ARGUMENTS: usize = 4;
+const LIST_ARGUMENTS: usize = 7;
 const MOST_CHANNELS: usize = 1000;
+const MOST_LOOKS: usize = 20_000;
 const MOST_AVATARS: usize = 3;
 const ROW_HEIGHT: f32 = 34.0;
 const AVATAR: f32 = 16.0;
 const DOT: f32 = 5.0;
+const MARK: f32 = 16.0;
+const GREY: [f32; 4] = [0.6, 0.06, 0.88, 1.0];
+const DIMMED: f32 = 0.45;
 
 static ROW: AtomicUsize = AtomicUsize::new(0);
+static LIST_ROW: AtomicUsize = AtomicUsize::new(0);
 static CHANNEL: OnceLock<usize> = OnceLock::new();
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static TYPING: Mutex<Option<HashMap<u64, Indicator>>> = Mutex::new(None);
+static LOOKS: Mutex<Option<HashMap<u64, Look>>> = Mutex::new(None);
 /// The views whose render built a row.
 static VIEWS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
@@ -38,6 +51,32 @@ static VIEWS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 struct Indicator {
     avatars: Vec<String>,
     dots: bool,
+    tooltip: Option<String>,
+}
+
+/// How the row of a channel looks different from Phoenix's own.
+#[derive(Clone, Debug, PartialEq)]
+struct Look {
+    dimmed: bool,
+    icon: Option<&'static str>,
+    tooltip: Option<String>,
+}
+
+fn tooltip_of(value: &Value) -> Option<String> {
+    const LONGEST: usize = 256;
+    let text: String = value["tooltip"].as_str()?.trim().chars().take(LONGEST).collect();
+    (!text.is_empty()).then_some(text)
+}
+
+impl Look {
+    fn parse(value: &Value) -> Option<Look> {
+        let look = Look {
+            dimmed: value["dimmed"] == true,
+            icon: value["icon"].as_str().and_then(|icon| gpui::interned_asset(icon).ok()),
+            tooltip: tooltip_of(value),
+        };
+        (look.dimmed || look.icon.is_some()).then_some(look)
+    }
 }
 
 impl Indicator {
@@ -52,7 +91,11 @@ impl Indicator {
             .map(str::to_owned)
             .collect();
         let dots = value["dots"] == true;
-        (dots || !avatars.is_empty()).then_some(Indicator { avatars, dots })
+        (dots || !avatars.is_empty()).then(|| Indicator {
+            avatars,
+            dots,
+            tooltip: tooltip_of(value),
+        })
     }
 }
 
@@ -67,7 +110,137 @@ fn dot_alphas(ms: u64) -> [f32; 3] {
     })
 }
 
-fn draw(g: &Gpui, indicator: &Indicator) -> Div {
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
+}
+
+/// What is at the right end of a row.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Shown {
+    typing: Option<Indicator>,
+    look: Option<Look>,
+}
+
+impl Shown {
+    fn of(channel: u64) -> Option<Shown> {
+        let typing = TYPING.lock().unwrap_or_else(|error| error.into_inner());
+        let looks = LOOKS.lock().unwrap_or_else(|error| error.into_inner());
+        let shown = Shown {
+            typing: typing.as_ref().and_then(|typing| typing.get(&channel).cloned()),
+            look: looks.as_ref().and_then(|looks| looks.get(&channel).cloned()),
+        };
+        (shown != Shown::default()).then_some(shown)
+    }
+
+    fn dimmed(&self) -> bool {
+        self.look.as_ref().is_some_and(|look| look.dimmed)
+    }
+}
+
+/// The right end of a row in the list, as a leyline element. None when a row is only dimmed.
+///
+/// # Safety
+///
+/// On the UI thread, while Phoenix builds the row.
+unsafe fn list_end(native: &better_activities::Targets, shown: &Shown) -> Option<usize> {
+    let icon = shown
+        .look
+        .as_ref()
+        .and_then(|look| Some((look, Gpui::icon_id(look.icon?)?)));
+    if shown.typing.is_none() && icon.is_none() {
+        return None;
+    }
+    // SAFETY: each builder takes over the element it is given and returns the one that has it.
+    unsafe {
+        let scale = native.scale();
+        let mut end = native.styled(native.line(3.0), |style| {
+            style.put(style.layout.position, 1u8);
+            style.px::<1>(style.layout.inset, 0.0);
+            style.px::<1>(style.layout.inset + 8, 8.0);
+            style.px::<1>(style.layout.inset + 16, 0.0);
+        });
+        if let Some(typing) = &shown.typing {
+            let mut line = native.styled(native.line(3.0), |style| style.flex_shrink(0.0));
+            for url in &typing.avatars {
+                line = native.push_picture(line, SharedString::owned(url), AVATAR * scale);
+            }
+            for alpha in dot_alphas(now()).into_iter().filter(|_| typing.dots) {
+                let dot = native.styled(native.line(0.0), |style| {
+                    style.px::<1>(style.layout.size, DOT);
+                    style.px::<1>(style.layout.size + 8, DOT);
+                    style.px::<4>(style.layout.corner_radii, DOT / 2.0);
+                    style.flex_shrink(0.0);
+                    style.background([GREY[0], GREY[1], GREY[2], alpha]);
+                });
+                line = native.push_element(line, dot);
+            }
+            end = native.push_element(end, with_tooltip(line, typing.tooltip.as_deref()));
+        }
+        if let Some((look, icon)) = icon {
+            let [h, s, l, a] = GREY;
+            let color = hsl_to_rgba_u32(h * 360.0, s, l, (a * 255.0) as u8);
+            let mark = native.push_icon(native.line(0.0), icon, color, MARK * scale);
+            end = native.push_element(end, with_tooltip(mark, look.tooltip.as_deref()));
+        }
+        Some(end)
+    }
+}
+
+/// # Safety
+///
+/// `element` is the row Phoenix built, whose state is at `state`.
+unsafe fn dress(element: usize, state: *const u8) -> Option<usize> {
+    if element == 0 || !ENABLED.load(Ordering::Relaxed) || !gpui::is_ready() || state.is_null() {
+        return None;
+    }
+    remember_view();
+    // SAFETY: as in `indicate`, the locator saw this row read its channel's id from the same place.
+    let shown = Shown::of(unsafe { state.add(*CHANNEL.get()?).cast::<u64>().read_unaligned() })?;
+    let native = better_activities::native()?;
+    // SAFETY: the caller's promise, and the row is the kind of element the builders take.
+    unsafe {
+        let row = if shown.dimmed() {
+            native.styled(element, |style| {
+                style.put(style.layout.opacity, 1u32);
+                style.put(style.layout.opacity + 4, DIMMED);
+            })
+        } else {
+            element
+        };
+        Some(match list_end(native, &shown) {
+            Some(end) => native.push_element(row, end),
+            None => row,
+        })
+    }
+}
+
+type ListRow = extern "C-unwind" fn(*const u8, usize, usize, usize, usize, usize, usize) -> usize;
+
+extern "C-unwind" fn list_row(
+    state: *const u8,
+    theme: usize,
+    a: usize,
+    b: usize,
+    c: usize,
+    d: usize,
+    e: usize,
+) -> usize {
+    // SAFETY: set before the entry is patched.
+    let original: ListRow = unsafe { std::mem::transmute(LIST_ROW.load(Ordering::Acquire)) };
+    let built = original(state, theme, a, b, c, d, e);
+    // SAFETY: Phoenix just built this row from `state` and hands it over.
+    std::panic::catch_unwind(|| unsafe { dress(built, state) })
+        .unwrap_or_default()
+        .unwrap_or(built)
+}
+
+/// The same as `list_end` for a row that is a GPUI element, without tooltips.
+fn end(g: &Gpui, typing: Option<&Indicator>, icon: Option<&'static str>) -> Option<Div> {
+    if typing.is_none() && icon.is_none() {
+        return None;
+    }
     let mut line = g.style(g.flex(g.div()), |style| {
         style.put(style.layout.position, 1u8);
         style.px::<1>(style.layout.inset, 0.0);
@@ -76,25 +249,40 @@ fn draw(g: &Gpui, indicator: &Indicator) -> Div {
         style.put(style.layout.align_items, 4u8);
         style.px::<2>(style.layout.gap, 3.0);
     });
-    for url in &indicator.avatars {
+    for url in typing.iter().flat_map(|typing| &typing.avatars) {
         line = g.child(line, g.raster_image(url, AVATAR, AVATAR / 2.0));
     }
-    if indicator.dots {
-        let ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_millis() as u64);
-        for alpha in dot_alphas(ms) {
+    if typing.is_some_and(|typing| typing.dots) {
+        for alpha in dot_alphas(now()) {
             let dot = g.style(g.div(), |style| {
                 style.px::<1>(style.layout.size, DOT);
                 style.px::<1>(style.layout.size + 8, DOT);
                 style.px::<4>(style.layout.corner_radii, DOT / 2.0);
                 style.flex_shrink(0.0);
-                style.background([0.6, 0.06, 0.88, alpha]);
+                style.background([GREY[0], GREY[1], GREY[2], alpha]);
             });
             line = g.child(line, dot);
         }
     }
-    line
+    if let Some(icon) = icon {
+        line = g.child(line, g.hover_icon(icon, MARK, GREY, GREY));
+    }
+    Some(line)
+}
+
+fn remember_view() {
+    const MOST_VIEWS: usize = 4;
+    let view = Gpui::rendered_view_id(Gpui::main_window() as *mut c_void);
+    if view == 0 {
+        return;
+    }
+    let mut views = VIEWS.lock().unwrap_or_else(|error| error.into_inner());
+    if !views.contains(&view) {
+        if views.len() >= MOST_VIEWS {
+            views.remove(0);
+        }
+        views.push(view);
+    }
 }
 
 /// # Safety
@@ -104,23 +292,10 @@ unsafe fn indicate(out: *mut [u64; 4], row: *const u8, app: *mut c_void) -> Opti
     if !ENABLED.load(Ordering::Relaxed) || !gpui::is_ready() || out.is_null() || row.is_null() {
         return None;
     }
-    let view = Gpui::rendered_view_id(Gpui::main_window() as *mut c_void);
-    if view != 0 {
-        const MOST_VIEWS: usize = 4;
-        let mut views = VIEWS.lock().unwrap_or_else(|error| error.into_inner());
-        if !views.contains(&view) {
-            if views.len() >= MOST_VIEWS {
-                views.remove(0);
-            }
-            views.push(view);
-        }
-    }
+    remember_view();
     // SAFETY: the locator followed the id the row names its element with to this offset.
     let channel = unsafe { row.add(*CHANNEL.get()?).cast::<u64>().read_unaligned() };
-    let indicator = {
-        let typing = TYPING.lock().unwrap_or_else(|error| error.into_inner());
-        typing.as_ref()?.get(&channel)?.clone()
-    };
+    let shown = Shown::of(channel)?;
     // SAFETY: the caller's promise.
     if unsafe { (*out)[0] } == 0 {
         return None;
@@ -130,10 +305,18 @@ unsafe fn indicate(out: *mut [u64; 4], row: *const u8, app: *mut c_void) -> Opti
         let outer = g.style(g.div(), |style| {
             style.put(style.layout.position, 0u8);
             style.width(1.0);
+            if shown.dimmed() {
+                style.put(style.layout.opacity, 1u32);
+                style.put(style.layout.opacity + 4, DIMMED);
+            }
         });
         // SAFETY: the outer div takes over the element, and `out` gets the div instead.
-        let outer = g.push_any(outer, unsafe { out.read() });
-        g.into_any(g.child(outer, draw(&g, &indicator)), out.cast());
+        let mut outer = g.push_any(outer, unsafe { out.read() });
+        let icon = shown.look.as_ref().and_then(|look| look.icon);
+        if let Some(end) = end(&g, shown.typing.as_ref(), icon) {
+            outer = g.child(outer, end);
+        }
+        g.into_any(outer, out.cast());
     });
     Some(())
 }
@@ -170,6 +353,28 @@ fn locate(image: &Image) -> Result<(usize, usize), String> {
     let channel = channel_offset(image, row)?;
     takes_app(image, row)?;
     Ok((row, channel))
+}
+
+/// The builder of the rows in the list itself.
+fn locate_list(image: &Image, channel: usize) -> Result<usize, String> {
+    let rows: Vec<usize> = functions_referencing(image, b"sidebar-channel")
+        .intersection(&functions_referencing(image, b"channel-row"))
+        .copied()
+        .collect();
+    let [row] = rows[..] else {
+        return Err(format!("row of the list not unique ({} matches)", rows.len()));
+    };
+    let (start, end) = image.function_bounds(row).ok_or("row of the list has no bounds")?;
+    let id = flow::Value::Offset {
+        from: Holder::Argument(0),
+        offset: channel as i64,
+    };
+    flow::walk(image, start, end, |insn, state| match insn.op {
+        Op::Load { mem, size: 8, .. } if state.address(mem, 0) == id => ControlFlow::Break(()),
+        _ => ControlFlow::Continue(()),
+    })
+    .ok_or("the row of the list does not read the channel's id from its state")?;
+    Ok(row)
 }
 
 // The row clones a part of its state onto its stack and takes the id for its name's element from the copy.
@@ -263,6 +468,24 @@ fn takes_app(image: &Image, row: usize) -> Result<(), String> {
         .ok_or_else(|| "the channel row does not take the App last".to_owned())
 }
 
+fn looks_are_set() -> bool {
+    LOOKS.lock().unwrap_or_else(|error| error.into_inner()).is_some()
+}
+
+fn install_list(image: &Image, channel: usize) -> String {
+    let installed = locate_list(image, channel).and_then(|target| {
+        arguments::forwards(image, target, LIST_ARGUMENTS).map_err(|refusal| refusal.describe("row of the list"))?;
+        // SAFETY: the builder returns its element in a register, and the detour forwards all it takes.
+        let hook = unsafe { Hook::install(target, list_row as *const () as usize, &LIST_ROW) }?;
+        std::mem::forget(hook);
+        Ok(target)
+    });
+    match installed {
+        Ok(target) => format!("list rows at {:#x}", target - image.base),
+        Err(error) => format!("list rows off ({error})"),
+    }
+}
+
 pub(super) fn install(image: &Image) -> Result<String, String> {
     let (target, channel) = locate(image)?;
     arguments::forwards(image, target, ARGUMENTS).map_err(|refusal| refusal.describe("channel row"))?;
@@ -270,6 +493,7 @@ pub(super) fn install(image: &Image) -> Result<String, String> {
     // SAFETY: the row writes an `AnyElement` to its hidden first argument, and the detour forwards all it takes.
     let hook = unsafe { Hook::install(target, row as *const () as usize, &ROW) }?;
     std::mem::forget(hook);
+    let list = install_list(image, channel);
     natives::register("setChannelTyping", |args| {
         let channel = super::id(&args[0]).ok_or("setChannelTyping: argument 1 is not a Discord id")?;
         {
@@ -291,10 +515,26 @@ pub(super) fn install(image: &Image) -> Result<String, String> {
         Ok(Value::Null)
     });
     natives::register("watchChannelRows", |args| {
-        ENABLED.store(args[0] == true, Ordering::Relaxed);
-        if args[0] != true {
+        let watched = args[0] == true;
+        ENABLED.store(watched || looks_are_set(), Ordering::Relaxed);
+        if !watched {
             *TYPING.lock().unwrap_or_else(|error| error.into_inner()) = None;
         }
+        redraw();
+        Ok(Value::Null)
+    });
+    natives::register("setChannelLooks", |args| {
+        let looks: HashMap<u64, Look> = args[0]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .take(MOST_LOOKS)
+            .filter_map(|(id, look)| Some((id.parse().ok()?, Look::parse(look)?)))
+            .collect();
+        if !looks.is_empty() {
+            ENABLED.store(true, Ordering::Relaxed);
+        }
+        *LOOKS.lock().unwrap_or_else(|error| error.into_inner()) = (!looks.is_empty()).then_some(looks);
         redraw();
         Ok(Value::Null)
     });
@@ -302,7 +542,10 @@ pub(super) fn install(image: &Image) -> Result<String, String> {
         redraw();
         Ok(Value::Null)
     });
-    Ok(format!("at {:#x}, channel at {channel:#x}", target - image.base))
+    Ok(format!(
+        "at {:#x}, channel at {channel:#x}, {list}",
+        target - image.base
+    ))
 }
 
 #[cfg(test)]
@@ -324,6 +567,10 @@ mod tests {
             let mut pins = Pins::open(&image, "chat_channels");
             pins.pin("row", Address(row - image.base));
             pins.pin("channel_offset", Offset(channel));
+            let list = locate_list(&image, channel).expect(variable);
+            arguments::forwards(&image, list, LIST_ARGUMENTS)
+                .unwrap_or_else(|refusal| panic!("{variable}: {}", refusal.describe("row of the list")));
+            pins.pin("list_row", Address(list - image.base));
         }
     }
 

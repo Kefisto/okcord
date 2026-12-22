@@ -20,6 +20,7 @@ pub mod messages_loaded;
 pub mod nickname_icons;
 pub mod notices;
 pub mod notifications;
+pub mod open_guild_settings;
 pub mod open_profile;
 pub(crate) mod overlay;
 pub mod profile_sections;

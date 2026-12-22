@@ -175,8 +175,23 @@ pub(super) fn member_color(guild: u64, user: u64) -> Option<[f32; 4]> {
     })
 }
 
+/// Asks the loader's copy of the server for the roles of a member no event has named yet, once.
+pub(super) fn look_up(guild: u64, user: u64) {
+    if with(|known| known.members.contains_key(&(guild, user)) || known.drawn.contains_key(&(guild, user))) {
+        return;
+    }
+    let found = crate::api::state::query("guild", &guild.to_string(), "");
+    let member = found["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|member| id(&member["user"]["id"]).or_else(|| id(&member["user_id"])) == Some(user));
+    let nobody = serde_json::json!({ "roles": [] });
+    with(|known| known.member(guild, Some(user), member.unwrap_or(&nobody)));
+}
+
 /// The color of a role itself.
-pub(super) fn role_color(guild: u64, role: u64) -> Option<[f32; 4]> {
+pub(crate) fn role_color(guild: u64, role: u64) -> Option<[f32; 4]> {
     with(|known| {
         let fresh = |(at, _): &(Instant, _)| at.elapsed() < ROLES_LAST;
         if !known.guilds.get(&guild).is_some_and(fresh) {

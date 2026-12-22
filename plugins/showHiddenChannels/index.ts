@@ -1,11 +1,14 @@
 import { definePluginSettings } from "@api/Settings";
-import { GuildStore, UserStore, VoiceStateStore } from "@api/Stores";
+import { ChannelStore, GuildStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
-import { openExternal } from "@utils/native";
+import { openModal } from "@utils/modal";
+import { openExternal, setChannelLooks } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
+import { timestampFromSnowflake } from "../shared/snowflake";
 
 const VIEW_CHANNEL = 1n << 10n;
+const CONNECT = 1n << 20n;
 const ADMINISTRATOR = 1n << 3n;
 
 const ShowMode = {
@@ -18,6 +21,11 @@ const ChannelStyle = {
     Classic: 0,
     Muted: 1,
 } as const;
+
+/** Discord sends a channel with this flag without its real name, topic and settings. */
+const OBFUSCATED = 1 << 17;
+
+const CHANNEL_TYPES: Record<number, string> = { 0: "text", 2: "voice", 5: "announcement", 13: "stage", 15: "forum", 16: "media" };
 
 const ChannelFilter = {
     All: 0,
@@ -37,8 +45,7 @@ const settings = definePluginSettings({
         restartNeeded: true,
     },
     channelStyle: {
-        // Phoenix draws the rows itself and has no style for these.
-        hidden: true,
+        hidden: () => !setChannelLooks,
         description: "The style used to display hidden channels.",
         type: OptionType.SELECT,
         options: [
@@ -81,10 +88,15 @@ const settings = definePluginSettings({
 
 interface HiddenChannel {
     guild_id: string;
+    name: string;
+    type: number;
+    flags: number;
     permission_overwrites: Record<string, any>[];
 }
 
 const hiddenChannels = new Map<string, HiddenChannel>();
+let looksTimer: number | undefined;
+let lockScreen: Equicord.CustomModalHandle | undefined;
 const selfRolesByGuild = new Map<string, Set<string>>();
 const unknownAccessGuilds = new Set<string>();
 let cachedSelfId = "";
@@ -149,6 +161,7 @@ function channelAccess(
     const gId = String(guild?.id ?? ch.guild_id ?? "");
     const gObj = guild ?? (gId ? GuildStore.getGuild(gId) : undefined);
     if (!myId || !gId || !gObj) return Access.Unknown;
+    if (Number(ch.flags) & OBFUSCATED) return Access.Hidden;
 
     const ownerId = String(gObj.owner_id ?? gObj.properties?.owner_id ?? "");
     if (!ownerId) return Access.Unknown;
@@ -248,7 +261,7 @@ function revealChannel(
     const everyoneRole = gId ? guildRoles.find(r => String(r?.id ?? "") === gId) : undefined;
     const baseLacksView = everyoneRole ? (toBigInt(everyoneRole.permissions) & VIEW_CHANNEL) === 0n : false;
 
-    if (!hasViewDeny && !baseLacksView) {
+    if (!hasViewDeny && !baseLacksView && !(Number(ch.flags) & OBFUSCATED)) {
         if (id) hiddenChannels.delete(id);
         return false;
     }
@@ -289,9 +302,29 @@ function revealChannel(
         }
     }
 
-    if (id && gId) hiddenChannels.set(id, { guild_id: gId, permission_overwrites: originalOverwrites });
-    if (typeof ch.name === "string" && !ch.name.includes("🔒") && !ch.name.includes("👁")) {
-        const mode = Number(settings.store.showMode) || ShowMode.LockIcon;
+    if (id && gId) {
+        hiddenChannels.set(id, {
+            guild_id: gId,
+            name: String(ch.name ?? ""),
+            type: Number(ch.type),
+            flags: Number(ch.flags) || 0,
+            permission_overwrites: originalOverwrites,
+        });
+    }
+    // Phoenix would try to join it otherwise.
+    const myId = getSelfId(selfId);
+    if (isVoiceChannel(ch.type) && myId) {
+        const own = ch.permission_overwrites.find((ow: any) => ow && String(ow.id ?? "") === myId);
+        if (own) {
+            own.allow = (toBigInt(own.allow) & ~CONNECT).toString();
+            own.deny = (toBigInt(own.deny) | CONNECT).toString();
+        } else {
+            ch.permission_overwrites.push({ id: myId, type: 1, allow: "0", deny: CONNECT.toString() });
+        }
+    }
+    const mode = Number(settings.store.showMode) || ShowMode.LockIcon;
+    const iconInName = mode === ShowMode.LockIcon || !setChannelLooks;
+    if (iconInName && typeof ch.name === "string" && !ch.name.includes("🔒") && !ch.name.includes("👁")) {
         ch.name = mode === ShowMode.LockIcon
             ? `🔒-${ch.name}`
             : mode === ShowMode.EyeIconRight
@@ -299,6 +332,103 @@ function revealChannel(
                 : `${ch.name}-🔒`;
     }
     return true;
+}
+
+/** The row's dimmed style and the icon on its right are drawn by Phoenix's own row. */
+function applyLooks(): void {
+    const mode = Number(settings.store.showMode) || ShowMode.LockIcon;
+    const dimmed = Number(settings.store.channelStyle) === ChannelStyle.Muted;
+    const icon = mode === ShowMode.EyeIconRight ? "icons/EyeSlash.svg" : mode === ShowMode.LockIconRight ? "icons/Lock.svg" : undefined;
+    if (!icon && !dimmed) {
+        setChannelLooks?.(null);
+        return;
+    }
+    const look = { dimmed, icon, tooltip: "Hidden Channel" };
+    setChannelLooks?.(Object.fromEntries([...hiddenChannels.keys()].map(id => [id, look])));
+}
+
+function applyLooksSoon(): void {
+    clearTimeout(looksTimer);
+    looksTimer = setTimeout(applyLooks, 50);
+}
+
+function duration(seconds: number): string {
+    if (!seconds) return "Off";
+    const parts = ([[86_400, "day"], [3_600, "hour"], [60, "minute"], [1, "second"]] as const).map(([size, name]) => {
+        const count = Math.floor(seconds / size);
+        seconds %= size;
+        return count ? `${count} ${name}${count === 1 ? "" : "s"}` : "";
+    });
+    return parts.filter(Boolean).join(", ");
+}
+
+function channelDetails(channel: Record<string, any>, hidden: HiddenChannel): [string, string][] {
+    const parent = channel.parent_id ? ChannelStore.getChannel(String(channel.parent_id)) : undefined;
+    const category = !channel.parent_id ? "None" : parent && !(Number(parent.flags) & OBFUSCATED) ? String(parent.name) : "Hidden Category Name";
+    const details: [string, string][] = [
+        ["Category", category],
+        ["Created", new Date(timestampFromSnowflake(String(channel.id))).toLocaleString()],
+    ];
+    if (hidden.flags & OBFUSCATED) return details;
+    if (hidden.type !== 5) details.push(["Slowmode", duration(Number(channel.rate_limit_per_user) || 0)]);
+    if (isVoiceChannel(hidden.type)) {
+        const bitrate = Math.round((Number(channel.bitrate) || 64_000) / 1000);
+        details.push(["Bitrate", `${bitrate} kbps`], ["User limit", channel.user_limit ? `${channel.user_limit} users` : "Unlimited"]);
+        if (hidden.type === 2) details.push(["Region", String(channel.rtc_region ?? "Automatic")]);
+    } else if (hidden.type !== 13) {
+        details.push(["Hides inactive threads after", duration((Number(channel.default_auto_archive_duration) || 4320) * 60)]);
+    }
+    if (channel.nsfw) details.push(["Age-restricted", "Yes"]);
+    return details;
+}
+
+/** Vencord shows this in place of the chat. Phoenix has no room of its own for it, so it opens over the empty chat. */
+function showLockScreen(channelId: string): void {
+    const hidden = hiddenChannels.get(channelId);
+    if (!hidden || channelAccess(hidden) !== Access.Hidden) return;
+    const channel = ChannelStore.getChannel(channelId) ?? { id: channelId };
+    const typeName = CHANNEL_TYPES[hidden.type] ?? "unknown";
+    const obfuscated = (hidden.flags & OBFUSCATED) !== 0;
+    const connected = isVoiceChannel(hidden.type) ? VoiceStateStore.getVoiceStatesForChannel(channelId) : [];
+    const userIds = connected.map(state => String(state.user_id)).filter(id => /^\d+$/.test(id));
+    const section = (title: string, children: Equicord.UiNode[]): Equicord.UiNode =>
+        ({ type: "stack", gap: 6, children: [{ type: "text", text: title, size: 16, weight: 600 }, ...children] });
+    lockScreen?.close();
+    lockScreen = openModal({
+        title: obfuscated || !hidden.name ? `Hidden ${typeName} channel` : hidden.name,
+        size: "sm",
+        body: {
+            type: "stack",
+            gap: 16,
+            children: [
+                ...!obfuscated && channel.topic ? [{ type: "markdown" as const, text: String(channel.topic) }] : [],
+                {
+                    type: "text",
+                    color: "muted",
+                    text: obfuscated
+                        ? "You don't have access, so Discord hides its name and contents."
+                        : `You don't have access to this ${typeName} channel.`,
+                },
+                ...isVoiceChannel(hidden.type)
+                    ? [section(`Connected${userIds.length ? ` - ${userIds.length}` : ""}`, userIds.length
+                        ? userIds.map(userId => {
+                            const user = UserStore.getUser(userId);
+                            return { type: "user_mention" as const, userId, name: user?.global_name || user?.username || "Unknown user" };
+                        })
+                        : [{ type: "text", text: "Nobody is connected right now.", color: "muted" }])]
+                    : [],
+                section("Details", channelDetails(channel, hidden).map(([label, value]) => ({
+                    type: "row" as const,
+                    justify: "between" as const,
+                    gap: 12,
+                    children: [{ type: "text" as const, text: label, color: "muted" }, { type: "text" as const, text: value }],
+                }))),
+            ],
+        },
+        onClose() {
+            lockScreen = undefined;
+        },
+    });
 }
 
 function patchGuild(g: Record<string, any>, selfId?: string, mergedMembers?: any[]): boolean {
@@ -326,7 +456,12 @@ definePlugin({
     tags: ["Servers", "Utility"],
     settings,
 
+    start: applyLooksSoon,
+
     stop() {
+        clearTimeout(looksTimer);
+        setChannelLooks?.(null);
+        lockScreen?.close();
         hiddenChannels.clear();
         selfRolesByGuild.clear();
         unknownAccessGuilds.clear();
@@ -350,6 +485,13 @@ definePlugin({
     },
 
     gateway: {
+        READY: applyLooksSoon,
+        GUILD_CREATE: applyLooksSoon,
+        CHANNEL_CREATE: applyLooksSoon,
+        CHANNEL_UPDATE: applyLooksSoon,
+        "equicord:channel-select"({ channelId }: { channelId: string; }) {
+            showLockScreen(channelId);
+        },
         CHANNEL_DELETE(ch: Record<string, any>) {
             if (ch?.id) hiddenChannels.delete(String(ch.id));
         },

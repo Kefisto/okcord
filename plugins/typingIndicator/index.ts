@@ -1,3 +1,4 @@
+import { isPluginEnabled } from "@api/PluginManager";
 import { definePluginSettings } from "@api/Settings";
 import { RelationshipStore, SelectedChannelStore, UserStore } from "@api/Stores";
 import { getUserAvatarUrl } from "@utils/avatars";
@@ -14,6 +15,7 @@ const TYPING_MS = 10_000;
 const FRAME_MS = 200;
 
 interface Typer {
+    name: string;
     avatar: string;
     until: number;
 }
@@ -67,6 +69,13 @@ function isIncluded(userId: string): boolean {
         && (settings.store.includeIgnoredUsers || !relationship?.user_ignored);
 }
 
+function typingText([a, b, c, ...others]: string[]): string {
+    if (!b) return `${a} is typing...`;
+    if (!c) return `${a} and ${b} are typing...`;
+    if (!others.length) return `${a}, ${b}, and ${c} are typing...`;
+    return isPluginEnabled("TypingTweaks") ? `${a}, ${b}, and ${others.length + 1} others are typing...` : "Several people are typing...";
+}
+
 function show(channelId: string): void {
     const now = Date.now();
     const typers = typing.get(channelId);
@@ -76,7 +85,8 @@ function show(channelId: string): void {
     }
     const hidden = !settings.store.includeMutedChannels && muted.has(channelId)
         || !settings.store.includeCurrentChannel && SelectedChannelStore.getChannelId() === channelId;
-    const avatars = hidden ? [] : [...typers ?? []].filter(([id]) => isIncluded(id)).map(([, { avatar }]) => avatar);
+    const included = hidden ? [] : [...typers ?? []].filter(([id]) => isIncluded(id)).map(([, typer]) => typer);
+    const avatars = included.map(({ avatar }) => avatar);
     if (!avatars.length && !shown.has(channelId)) return;
     const mode = settings.store.indicatorMode;
     if (avatars.length) shown.add(channelId);
@@ -84,6 +94,7 @@ function show(channelId: string): void {
     setChannelTyping?.(channelId, avatars.length ? {
         avatars: mode & IndicatorMode.Avatars ? avatars : [],
         dots: (mode & IndicatorMode.Dots) !== 0,
+        tooltip: typingText(included.map(({ name }) => name)),
     } : null);
     animate();
 }
@@ -153,6 +164,7 @@ definePlugin({
             let typers = typing.get(data.channel_id);
             if (!typers) typing.set(data.channel_id, typers = new Map());
             typers.set(data.user_id, {
+                name: data.member?.nick || user?.global_name || user?.username || "Someone",
                 avatar: getUserAvatarUrl({ id: data.user_id, avatar: user?.avatar }, 32, { guildId: data.guild_id, avatar: data.member?.avatar }),
                 until: Date.now() + TYPING_MS,
             });

@@ -115,6 +115,23 @@ fn shown(row: Row) -> Vec<Decoration> {
     catch_unwind(AssertUnwindSafe(|| for_row(row))).unwrap_or_default()
 }
 
+/// Gives a leyline element a tooltip.
+///
+/// # Safety
+///
+/// `item` is an element the caller owns, on the UI thread. The one returned has its place.
+pub(crate) unsafe fn with_tooltip(item: usize, text: Option<&str>) -> usize {
+    let (Some(text), Some(&tooltip)) = (text, TOOLTIP.get()) else {
+        return item;
+    };
+    // SAFETY: the member rows call it this way. Some call a builder that passes these zeros on itself.
+    unsafe {
+        let tooltip: extern "C-unwind" fn(usize, *const SharedString, usize, usize, usize) -> usize =
+            transmute(tooltip);
+        tooltip(item, &SharedString::owned(text), 0, 0, 0)
+    }
+}
+
 unsafe fn member_item(native: &better_activities::Targets, decoration: &Decoration, scale: f32) -> usize {
     let mut item = native.styled(native.line(2.0), |style| {
         style.flex_shrink(0.0);
@@ -148,12 +165,7 @@ unsafe fn member_item(native: &better_activities::Targets, decoration: &Decorati
     if let Some(text) = &decoration.text {
         item = native.push(item, &Child::text(SharedString::owned(text)));
     }
-    if let (Some(text), Some(&tooltip)) = (&decoration.tooltip, TOOLTIP.get()) {
-        // Some rows call a builder that passes these zeros on itself.
-        let tooltip: extern "C-unwind" fn(usize, *const SharedString, usize, usize, usize) -> usize =
-            transmute(tooltip);
-        item = tooltip(item, &SharedString::owned(text), 0, 0, 0);
-    }
+    item = with_tooltip(item, decoration.tooltip.as_deref());
     if let Some(click) = &decoration.click {
         clickable_roles::make_decoration_clickable(&mut item, click);
     }

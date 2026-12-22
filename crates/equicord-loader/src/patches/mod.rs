@@ -77,6 +77,7 @@ pub mod pin_dms;
 pub mod plain_folder_icon;
 pub mod relaunch;
 pub mod repatch;
+pub mod role_dot_copy;
 pub mod spotify;
 pub mod streaming_codec_disabler;
 #[cfg(windows)]
