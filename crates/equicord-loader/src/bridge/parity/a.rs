@@ -22,7 +22,7 @@ impl Rig {
                 const record = name => (...args) => {
                     calls.push([name, ...args]);
                     equicord.storage.set("calls", calls);
-                    return true;
+                    return name === "editingMessage" ? "EDITED" : true;
                 };
                 const natives = Object.fromEntries("NATIVES".split(" ").map(name => [name, record(name)]));
                 const commands = { ...equicord.commands, sendBotMessage: record("sendBotMessage") };
@@ -30,6 +30,7 @@ impl Rig {
             })());
         "#
         .replace("NATIVES", natives)
+        .replace("EDITED", FIRST)
         .replace(
             "UPLOADS",
             r#"() => [{ id: "7", filename: "a.png", url: "https://upload.libdiscord.invalid/1/7", size: 9, width: 2, height: 3 }]"#,
@@ -565,6 +566,24 @@ fn reactions_show_who_reacted_and_a_click_on_one_opens_them() {
         json!(["openUserProfile", OTHER, GUILD])
     );
     crate::api::rest::clear_test_mock();
+}
+
+#[test]
+fn files_pasted_into_an_edit_do_not_reach_the_message_box() {
+    let mut rig = Rig::new();
+    log_in();
+    crate::plugin_api::extensions::record_active_channel(CHANNEL.parse().unwrap());
+    rig.with_natives("AddAttachments", "editingMessage clipboardHasFiles");
+    let paste = |rig: &mut Rig, ctrl: bool| {
+        let key = json!({ "key": "v", "keyChar": null, "ctrl": ctrl, "alt": false, "shift": false, "meta": false });
+        matches!(rig.before("equicord:keydown", &key.to_string()), Some(Verdict::Drop))
+    };
+    message(FIRST, OTHER, json!({}));
+    assert!(!paste(&mut rig, true), "someone else's message");
+    message(FIRST, SELF, json!({}));
+    assert!(paste(&mut rig, true));
+    assert!(!paste(&mut rig, false));
+    assert_eq!(rig.last_call("AddAttachments", "editingMessage")[1], CHANNEL);
 }
 
 #[test]

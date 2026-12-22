@@ -854,6 +854,10 @@ declare namespace Equicord {
         showItemInFolder?(path: string): boolean;
         copyToClipboard?(text: string): boolean;
         readClipboard?(): string;
+        /** Whether a paste would bring files or a picture. Windows only. */
+        clipboardHasFiles?(): boolean;
+        /** The id of the message whose editor is open in a channel. Windows x64 only. */
+        editingMessage?(channelId: string): string | null;
         toggleDevTools?(): boolean;
         resolveTimeZone?(zone?: string, ms?: number): {
             valid: boolean;
@@ -1914,6 +1918,8 @@ declare const equicord: {
         pickJson(): Promise<string | null>;
         /** accept is a comma list like ".mp3,.wav", anything else allows every file. Null when cancelled, rejects past 32 MiB in total. */
         pickFiles(options?: { accept?: string; multiple?: boolean }): Promise<{ name: string; bytes: Uint8Array }[] | null>;
+        /** The files or the picture on the clipboard. Windows only, empty elsewhere. */
+        readClipboard(): Promise<{ name: string; bytes: Uint8Array }[]>;
         saveJson(defaultName: string, content: string): Promise<boolean>;
         /** False when cancelled. */
         saveBytes(defaultName: string, bytes: Uint8Array): Promise<boolean>;

@@ -275,6 +275,11 @@ fn pane_of(channel: u64) -> Option<[u64; 4]> {
         .map(|&(_, handle)| handle)
 }
 
+/// The entity of the pane that shows `channel`.
+pub(super) fn entity_of(channel: u64) -> Option<u64> {
+    pane_of(channel).map(|handle| handle[0])
+}
+
 fn act(channel: &Value, act: Act) -> Result<Value, String> {
     let channel = super::id(channel).ok_or("expected a channel id")?;
     let Some(pane) = pane_of(channel).filter(|_| open_channel::update_entity().is_some()) else {

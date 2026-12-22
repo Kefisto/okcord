@@ -187,7 +187,7 @@ fn uses(image: &Image, function: usize, n: usize) -> bool {
 }
 
 /// The only step on an edit that takes nothing but the pane and its Context.
-fn locate_close_editor(image: &Image) -> Result<usize, String> {
+pub(super) fn locate_close_editor(image: &Image) -> Result<usize, String> {
     let handed_out: BTreeSet<usize> = tables(image, b"chat/pane_edit.rs")
         .into_iter()
         .flat_map(|table| (0..MOST_ENTRIES).map_while(move |entry| image.slot(table + 8 * entry, Slots::InCode)))

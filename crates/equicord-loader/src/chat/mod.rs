@@ -2,6 +2,7 @@
 //! reply and edit commands. Every surface is located and hooked on its own, so one that moved leaves the others.
 
 mod channels;
+mod edits;
 mod emojis;
 mod hover_bar;
 pub(crate) mod labels;
@@ -100,6 +101,7 @@ pub fn install(image: &Image) -> Vec<String> {
         report("sticker pick", stickers::install(image)),
         report("super reaction toggle", super_reactions::install(image)),
         report("reply and edit", pane::install(image)),
+        report("open edit", edits::install(image)),
     ]
 }
 

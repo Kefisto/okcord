@@ -588,6 +588,10 @@ pub fn register_os() {
     register("showItemInFolder", show_item_in_folder);
     register("copyToClipboard", copy_to_clipboard);
     register("readClipboard", read_clipboard);
+    #[cfg(windows)]
+    register("clipboardHasFiles", |_| {
+        Ok(Value::Bool(crate::utils::clipboard::holds_files()))
+    });
     register("getDebugInfo", get_debug_info);
     register("relaunch", relaunch);
     register("listPluginSettings", list_plugin_settings);
