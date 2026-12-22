@@ -252,7 +252,7 @@ fn main() {
                 };
                 install(&app, &loader.with_file_name("okcord.dll"), brand.as_ref()).map(Some)
             }),
-            "installed. Launch Okcord normally.",
+            "installed. Start Discord as usual.",
         ),
         _ if brand.is_some() => fail("--name, --icon and --image only work with --install"),
         Some("--uninstall") => report(app_dir().and_then(|app| uninstall(&app)), "uninstalled."),

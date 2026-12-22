@@ -1,4 +1,7 @@
 # Text is stored and checked out with LF on every platform, whatever core.autocrlf says.
 * text=auto eol=lf
 
+*.bat text eol=crlf
+scripts/windows/README.txt text eol=crlf
+
 *.png binary

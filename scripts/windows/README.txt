@@ -1,0 +1,37 @@
+﻿Okcord: Vencord's plugins for Discord Phoenix, Windows x64
+Okcord: плагины Vencord для Discord Phoenix, Windows x64
+
+RU
+Нужен Discord Phoenix, новый Discord на Rust. На обычный (старый) Discord мод не действует.
+Моды нарушают правила Discord, аккаунт могут заблокировать. Бери запасной.
+
+1. Распакуй архив целиком в любую папку.
+2. Полностью закрой Discord, в трее тоже.
+3. try-once.bat   запустит Discord с модом один раз, файлы Discord не меняются. Начни с него.
+   install.bat    поставит мод насовсем. Кладёт version.dll рядом с Discord.exe и меняет в нём один байт.
+   uninstall.bat  уберёт мод и вернёт всё как было.
+4. Настройки Discord, раздел Okcord, Plugins. Включай плагины по одному.
+   Первый запуск может быть секунд на 10 дольше.
+
+После обновления Discord мод может пропасть, тогда запусти install.bat ещё раз.
+Windows может предупредить о неизвестном издателе: файлы не подписаны.
+Если Discord вылетает, запусти uninstall.bat и напиши баг, приложи %LOCALAPPDATA%\Okcord\okcord.log.
+Перед отправкой просмотри лог сам.
+Стояла старая сборка с equicord-inject.exe? Сначала удали её: equicord-inject.exe --uninstall
+
+EN
+You need Discord Phoenix, the new Discord in Rust. It does nothing for the old client.
+Client mods are against Discord's terms, an account can be disabled. Use a spare one.
+
+1. Unpack the whole archive into any folder.
+2. Close Discord, also in the tray.
+3. try-once.bat   starts Discord with the mod once and changes no Discord files. Begin with it.
+   install.bat    installs the mod: version.dll next to Discord.exe, and one byte changed in it.
+   uninstall.bat  removes the mod and restores the file.
+4. Discord settings, Okcord, Plugins. Turn plugins on one by one.
+
+If an update of Discord removes the mod, run install.bat again.
+Windows may warn about an unknown publisher, the files are not signed.
+If Discord crashes, run uninstall.bat and report it with %LOCALAPPDATA%\Okcord\okcord.log. Read the log before you post it.
+
+Bugs, source, GPL-3.0: https://github.com/Kefisto/okcord

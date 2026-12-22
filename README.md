@@ -30,9 +30,17 @@ Added to Equicord 2:
 - A small settings sync server, [cloud/](cloud/README.md), that Vencord can use too.
 - A test that installs all hooks together into a mapped `Discord.exe`, since a locator can pass alone and still fail once another hook changed the code it reads.
 
-## Build and run
+## Download
 
-There are no releases yet. You need [Git](https://git-scm.com), [Rust](https://rustup.rs), [just](https://just.systems), [Node.js](https://nodejs.org) 22.18 or newer, [pnpm](https://pnpm.io) and Discord Phoenix. On Windows also the MSVC build tools.
+**Windows x64:** get `okcord-win-x64.zip` from the [latest release](https://github.com/Kefisto/okcord/releases/latest), unpack it, close Discord (also in the tray) and run `try-once.bat`. It starts Phoenix once with the mod and changes no files. `install.bat` keeps it, `uninstall.bat` takes it out again.
+
+You need Discord Phoenix, the mod does nothing for the old client. The files are not signed, so Windows may warn about an unknown publisher. After a Discord update the mod can be gone, run `install.bat` again then.
+
+Turn plugins on in Discord's settings under **Okcord**. If Discord crashes, run `uninstall.bat` and look at `%LOCALAPPDATA%\Okcord\okcord.log`. Read a log before you post it.
+
+## Build it yourself
+
+You need [Git](https://git-scm.com), [Rust](https://rustup.rs), [just](https://just.systems), [Node.js](https://nodejs.org) 22.18 or newer, [pnpm](https://pnpm.io) and Discord Phoenix. On Windows also the MSVC build tools.
 
 ```shell
 git clone https://github.com/Kefisto/okcord
@@ -51,13 +59,13 @@ just uninject   # removes it again
 
 On Linux, `just launch /path/to/discord-phoenix`.
 
-Turn plugins on in Discord's settings under **Okcord**. If Discord crashes, start it the normal way and look at `%LOCALAPPDATA%\Okcord\okcord.log` (`~/.local/share/okcord/okcord.log` on Linux). Read a log before you post it.
-
-The updater is off, since this fork has no releases to update from.
+The log on Linux is `~/.local/share/okcord/okcord.log`. The updater inside the mod is off, new versions are only on the releases page.
 
 ## По-русски
 
-Плагины Vencord для нового Discord на Rust (Phoenix). Форк Equicord 2, к командам Vencord, Equicord и Discord отношения не имеет. В живом Discord запускается, но большинство плагинов проверено только без него, поэтому бери запасной аккаунт. Полностью готовы 104 плагина из 168, остальное расписано в [docs/vencord-parity.md](docs/vencord-parity.md). Баги пиши сюда, а не в Equicord.
+Плагины Vencord для нового Discord на Rust (Phoenix). Скачать: [okcord-win-x64.zip](https://github.com/Kefisto/okcord/releases/latest), распаковать, закрыть Discord и запустить `try-once.bat`, а если всё нравится, `install.bat`. Убрать мод: `uninstall.bat`.
+
+Форк Equicord 2, к командам Vencord, Equicord и Discord отношения не имеет. В живом Discord запускается, но большинство плагинов проверено только без него, поэтому бери запасной аккаунт. Полностью готовы 104 плагина из 168, остальное расписано в [docs/vencord-parity.md](docs/vencord-parity.md). Баги пиши сюда, а не в Equicord.
 
 ## Disclaimer
 
