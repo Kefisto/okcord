@@ -4,6 +4,8 @@ import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { openModal } from "@utils/modal";
+import { openExternal } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 interface SavedSession {
@@ -26,6 +28,11 @@ let loadedUserId: string | undefined;
 let savedSessions: Record<string, SavedSession> = {};
 let sessions: AuthSession[] = [];
 let loadError = false;
+/** The name each row of the open Devices page was drawn with. */
+const shownNames = new Map<string, string>();
+
+// Phoenix picks a row's icon by these names, so they stay in their place.
+const MOBILE_OS = /^(android|ios|horizon os)$/i;
 
 function dataKey(): string {
     return `BetterSessions_savedSessions_${loadedUserId}`;
@@ -52,15 +59,96 @@ async function checkNewSessions(): Promise<void> {
             title: "BetterSessions",
             body: `New session:\n${session.client_info.os} · ${session.client_info.platform} · ${session.client_info.location}`,
             permanent: true,
+            onClick: () => openExternal?.("discord://-/settings/sessions"),
         });
     }
-    if (sessions.length) {
-        const current = new Set(sessions.map(session => session.id_hash));
-        for (const id of Object.keys(savedSessions)) {
-            if (!current.has(id)) delete savedSessions[id];
-        }
-    }
+    forgetEndedSessions();
     saveSessions();
+}
+
+function forgetEndedSessions(): void {
+    if (!sessions.length) return;
+    const current = new Set(sessions.map(session => session.id_hash));
+    for (const id of Object.keys(savedSessions)) {
+        if (current.has(id)) continue;
+        delete savedSessions[id];
+        if (shownNames.delete(id)) equicord.ui.deviceRows.remove(id, id);
+    }
+}
+
+function exactTime(session: AuthSession): string | false {
+    const lastUsed = session.approx_last_used_time ? new Date(session.approx_last_used_time) : undefined;
+    return !!lastUsed && !isNaN(lastUsed.getTime()) && lastUsed.toLocaleString();
+}
+
+const joined = (...parts: (string | false | undefined)[]) => parts.filter(Boolean).join(" · ");
+
+/** A session as Discord's Devices page shows it: the system, the platform below it, then the place and "2 hours ago". */
+function describeSession(session: AuthSession): AuthSession {
+    const { os, platform, location } = session.client_info;
+    const saved = savedSessions[session.id_hash];
+    const name = saved?.name && `${saved.name}*`;
+    const keepsOs = !name || MOBILE_OS.test(os?.trim());
+    return {
+        ...session,
+        client_info: {
+            os: keepsOs ? os : name,
+            platform: joined((!saved || saved.isNew) && "NEW", keepsOs ? name : os, platform),
+            location: joined(location, exactTime(session)),
+        },
+    };
+}
+
+function syncRow({ id_hash: id }: AuthSession): void {
+    const name = savedSessions[id]?.name ?? "";
+    equicord.ui.deviceRows.add(id, {
+        node: {
+            type: "row",
+            gap: 8,
+            align: "center",
+            children: [
+                // The row itself has the new name once the page is opened again.
+                ...(name !== shownNames.get(id) ? [{ type: "text", text: name ? `${name}*` : "Name removed", size: 12, color: "muted" } as Equicord.UiNode] : []),
+                { type: "button", id: `rename-${id}`, label: "Rename", variant: "secondary", size: "small", action: "rename" },
+            ],
+        },
+        onClick: () => openRenameModal(id),
+    }, id);
+}
+
+function rename(id: string, name: string): void {
+    savedSessions[id] = { name: name.trim(), isNew: false };
+    saveSessions();
+    const session = sessions.find(session => session.id_hash === id);
+    if (session && shownNames.has(id)) syncRow(session);
+}
+
+function openRenameModal(id: string): void {
+    const session = sessions.find(session => session.id_hash === id);
+    if (!session) return;
+    const { os, platform } = session.client_info;
+    let name = savedSessions[id]?.name ?? "";
+    const modal = openModal({
+        title: "Rename",
+        body: {
+            type: "stack",
+            gap: 8,
+            children: [
+                { type: "text", text: "New device name", weight: 600 },
+                { type: "input", id: "session-new-name", value: name, placeholder: `${os} · ${platform}`, action: "name" },
+            ],
+        },
+        footer: [
+            { label: "Reset Name", variant: "secondary", action: "reset" },
+            { label: "Save", variant: "primary", action: "save" },
+        ],
+        onAction(action, value) {
+            if (action === "name") name = value ?? "";
+            if (action !== "save" && action !== "reset") return;
+            rename(id, action === "save" ? name : "");
+            modal.close();
+        },
+    });
 }
 
 async function refreshSessions(): Promise<void> {
@@ -90,7 +178,6 @@ function sessionCard(session: AuthSession): Equicord.UiNode {
     const { os, platform, location } = session.client_info;
     const saved = savedSessions[session.id_hash];
     const defaultName = `${os} · ${platform}`;
-    const lastUsed = session.approx_last_used_time ? new Date(session.approx_last_used_time) : undefined;
     return {
         type: "card",
         gap: 6,
@@ -107,7 +194,7 @@ function sessionCard(session: AuthSession): Equicord.UiNode {
             },
             {
                 type: "text",
-                text: [saved?.name && defaultName, location, lastUsed && !isNaN(lastUsed.getTime()) && lastUsed.toLocaleString()].filter(Boolean).join(" · "),
+                text: joined(saved?.name && defaultName, location, exactTime(session)),
                 size: 12,
                 color: "muted",
             },
@@ -138,7 +225,7 @@ const settings = definePluginSettings({
                 type: "stack",
                 gap: 8,
                 children: [
-                    { type: "heading", title: "Sessions", description: "Exact timestamps and your own names. Discord's Devices page keeps its own names." },
+                    { type: "heading", title: "Sessions", description: "Exact timestamps and your own names. Discord's Devices page shows them too." },
                     ...(loadError ? [{ type: "text", text: "Your sessions could not be loaded.", color: "danger" } as Equicord.UiNode] : []),
                     ...sessions.map(sessionCard),
                     {
@@ -157,7 +244,7 @@ const settings = definePluginSettings({
             if (action === "seen") {
                 for (const saved of Object.values(savedSessions)) saved.isNew = false;
             } else if (action.startsWith("rename:") && typeof value === "string") {
-                savedSessions[action.slice(7)] = { name: value.trim(), isNew: false };
+                return rename(action.slice(7), value);
             } else {
                 return;
             }
@@ -185,6 +272,25 @@ definePlugin({
         clearInterval(checkInterval);
         loadedUserId = undefined;
         sessions = [];
+        shownNames.clear();
+    },
+
+    gatewayBefore: {
+        // Phoenix asks for the sessions when its Devices page opens. They are new once, the page has shown them then.
+        "equicord:sessions-response"(reply: { body: { user_sessions?: AuthSession[]; }; }) {
+            const listed = reply.body?.user_sessions;
+            if (!Array.isArray(listed) || !loadedUserId || listed.some(session => !session?.id_hash || !session.client_info)) return;
+            sessions = listed;
+            const user_sessions = listed.map(describeSession);
+            for (const session of listed) {
+                savedSessions[session.id_hash] = { name: savedSessions[session.id_hash]?.name ?? "", isNew: false };
+                shownNames.set(session.id_hash, savedSessions[session.id_hash].name);
+                syncRow(session);
+            }
+            forgetEndedSessions();
+            saveSessions();
+            return { ...reply, body: { ...reply.body, user_sessions } };
+        },
     },
 
     gateway: {

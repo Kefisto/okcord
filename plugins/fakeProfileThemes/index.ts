@@ -48,9 +48,47 @@ function themeProfile(profile: Record<string, any> | undefined): boolean {
     return true;
 }
 
-function ownColors(): ThemeColors {
+/** The colors in your bio, or those of your Nitro theme. */
+function ownColors(): ThemeColors | undefined {
     const id = UserStore.getCurrentUser()?.id;
-    return decode(id && UserProfileStore.getUserProfile(id)?.bio) ?? [0, 0];
+    const profile = id ? UserProfileStore.getUserProfile(id) : null;
+    return decode(profile?.bio) ?? profile?.themeColors;
+}
+
+function copy3y3(colors: ThemeColors) {
+    if (copyToClipboard?.(encode(colors))) showToast?.("Copied 3y3 to clipboard!", "success");
+}
+
+/** Black or white, whichever reads better on the color. */
+function textOn(color: number): string {
+    const [r, g, b] = [color >> 16, color >> 8, color].map(part => part & 255);
+    return 0.299 * r + 0.587 * g + 0.114 * b >= 127.5 ? "#000000" : "#ffffff";
+}
+
+/** Phoenix has no way to draw its own profile for a preview, so this shows the two colors where a profile has them. */
+function preview([primary, accent]: ThemeColors): Equicord.UiNode {
+    const user = UserStore.getCurrentUser();
+    return {
+        type: "stack",
+        width: 300,
+        radius: 8,
+        padding: 4,
+        background: hex(primary),
+        children: [
+            {
+                type: "stack",
+                gap: 8,
+                radius: 6,
+                padding: 12,
+                background: hex(accent),
+                children: [
+                    { type: "avatar", userId: user?.id, name: user?.username, size: 48 },
+                    { type: "text", text: user?.global_name || user?.username || "You", size: 18, weight: 700, color: textOn(accent) },
+                    { type: "text", text: user?.username ?? "", size: 13, color: textOn(accent) },
+                ],
+            },
+        ],
+    };
 }
 
 definePlugin({
@@ -60,6 +98,17 @@ definePlugin({
     authors: [Devs.Alyxia, Devs.Remty],
     isVencord: true,
     settings,
+
+    start() {
+        equicord.ui.profileEditor.add("copy", {
+            node: { type: "button", id: "copy-3y3", label: "Copy 3y3", variant: "secondary", size: "small", action: "copy" },
+            onClick() {
+                const colors = picked ?? ownColors();
+                if (colors) copy3y3(colors);
+                else showToast?.("Pick your colors in the settings of FakeProfileThemes first.", "info");
+            },
+        });
+    },
 
     stop() {
         picked = null;
@@ -75,32 +124,33 @@ definePlugin({
     },
 
     settingsAboutComponent(): Equicord.UiNode {
-        const [primary, accent] = picked ?? ownColors();
+        const [primary, accent] = picked ?? ownColors() ?? [0, 0];
         return {
             type: "stack",
             gap: 8,
             children: [
                 { type: "heading", title: "Usage", description: "After enabling this plugin, you will see custom colors in the profiles of other people using compatible plugins." },
                 { type: "text", weight: 600, text: "To set your own profile theme colors:" },
-                { type: "text", text: "\u2014 Use the color pickers below to choose your colors\n\u2014 Click the \"Copy 3y3\" button\n\u2014 Paste the invisible text anywhere in your bio" },
+                { type: "text", text: "\u2014 Use the color pickers below to choose your colors\n\u2014 Click the \"Copy 3y3\" button\n\u2014 Paste the invisible text anywhere in your bio\nThe profile editor has a \"Copy 3y3\" button for these colors too." },
                 { type: "divider" },
                 { type: "text", weight: 600, text: "Primary" },
                 { type: "color", id: "fake-theme-primary", value: hex(primary), action: "primary" },
                 { type: "text", weight: 600, text: "Accent" },
                 { type: "color", id: "fake-theme-accent", value: hex(accent), action: "accent" },
                 { type: "row", children: [{ type: "button", id: "fake-theme-copy", label: "Copy 3y3", variant: "primary", size: "small", action: "copy" }] },
+                { type: "divider" },
+                { type: "text", weight: 600, text: "Preview" },
+                preview([primary, accent]),
             ],
         };
     },
 
     onAboutAction(action, value) {
-        const colors = picked ?? ownColors();
-        if (action === "copy") {
-            if (copyToClipboard?.(encode(colors))) showToast?.("Copied 3y3 to clipboard!", "success");
-            return;
-        }
+        const colors: ThemeColors = picked ?? ownColors() ?? [0, 0];
+        if (action === "copy") return copy3y3(colors);
         const color = /^#([0-9a-f]{6})$/i.exec(value ?? "")?.[1];
         if (!color) return;
         picked = action === "primary" ? [parseInt(color, 16), colors[1]] : [colors[0], parseInt(color, 16)];
+        equicord.refreshSettingsTab();
     },
 });

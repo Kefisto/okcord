@@ -8193,7 +8193,7 @@ fn batch9_gateway_and_rest_plugins_watching_typing_unreads_friends_connections_a
     let _rest = rig.record_rest();
     static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
     OPENED.lock().unwrap().clear();
-    plugins::natives::register("openExternal", |args| {
+    plugins::natives::register("openLink", |args| {
         OPENED.lock().unwrap().push(args[0].as_str().unwrap().to_owned());
         Ok(Value::Null)
     });

@@ -1,10 +1,11 @@
 import { NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, GuildStore, UserStore } from "@api/Stores";
+import { ChannelStore, GuildStore, SelectedChannelStore, UserStore } from "@api/Stores";
+import { addSurfacePropsProvider } from "@api/SurfaceClasses";
 import { Devs } from "@utils/constants";
 import { openModal } from "@utils/modal";
-import { openExternal, showToast } from "@utils/native";
+import { openExternal, shownProfile, showToast, userBannerOverride } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -57,7 +58,8 @@ function showAsset(title: string, url?: string) {
     openModal({
         size: "xl",
         body: { type: "image", src: url, width: 720, height: 720 },
-        footer: [{ label: "Open in Browser", variant: "secondary", action: "open" }],
+        // A picture kept on this computer has no address a browser could open.
+        footer: url.startsWith("https://") ? [{ label: "Open in Browser", variant: "secondary", action: "open" }] : [],
         onAction: action => action === "open" && openExternal?.(url.replace(/(?<=[?&]size=)\d+/, "4096")),
     });
 }
@@ -133,6 +135,52 @@ async function showGroupIcon(event: Equicord.UiClickEvent) {
     showAsset("Group DM Icon", channel?.icon ? assetUrl(`channel-icons/${event.channelId}`, channel.icon) : undefined);
 }
 
+/** The banner a profile shows, the server's one first. */
+function profileBanner(userId: string): string | undefined {
+    const override = userBannerOverride?.(userId);
+    if (override) return override;
+    const guildId = ChannelStore.getChannel(SelectedChannelStore.getChannelId() ?? "")?.guild_id;
+    const inGuild = guildId && equicord.stores.profile(userId, guildId)?.guild_member_profile?.banner;
+    if (inGuild) return assetUrl(`guilds/${guildId}/users/${userId}/banners`, inGuild);
+    const { user_profile: profile, user } = equicord.stores.profile(userId) ?? {};
+    const banner = profile?.banner ?? user?.banner ?? UserStore.getUser(userId)?.banner;
+    return banner ? assetUrl(`banners/${userId}`, banner) : undefined;
+}
+
+/** Opens a picture on the press of a left click, in place of what Phoenix would do. */
+const opens = (title: string, picture: (event: Equicord.SurfacePointerEvent) => string | undefined) => () => ({
+    onMouseDownCapture(event: Equicord.SurfacePointerEvent) {
+        if (event.button !== 0) return;
+        const url = picture(event);
+        if (!url) return;
+        event.preventDefault();
+        event.stopPropagation();
+        // Phoenix waits a few milliseconds for the answer to a press.
+        setTimeout(() => showAsset(title, url));
+    },
+});
+
+function dmAvatar(): string | undefined {
+    const channel = ChannelStore.getChannel(SelectedChannelStore.getChannelId() ?? "");
+    if (Number(channel?.type) === 3) return channel?.icon ? assetUrl(`channel-icons/${channel.id}`, channel.icon) : undefined;
+    const recipient = channel?.recipients?.[0];
+    const id = recipient?.id ?? channel?.recipient_ids?.[0];
+    const user = id && UserStore.getUser(id) || recipient;
+    return id && user ? userAvatar(id, user) : undefined;
+}
+
+const SURFACES = {
+    profileBanner: opens("Banner", event => {
+        const besideDm = event.composedPath().some(({ nativeId }) => nativeId === "dm-profile-aside");
+        const userId = shownProfile?.(besideDm);
+        return userId ? profileBanner(userId) : undefined;
+    }),
+    dmHeaderAvatar: opens("Avatar", dmAvatar),
+    dmWelcomeAvatar: opens("Avatar", dmAvatar),
+};
+
+const cleanups: (() => void)[] = [];
+
 const UserContext: NavContextMenuPatchCallback = (children, context) => {
     const { userId, guildId } = context;
     if (!userId) return;
@@ -190,6 +238,14 @@ definePlugin({
     authors: [Devs.Ven, Devs.TheKodeToad, Devs.Nuckyz, Devs.nyx],
     isVencord: true,
     settings,
+
+    start() {
+        for (const [surface, provider] of Object.entries(SURFACES)) cleanups.push(addSurfacePropsProvider(surface as Equicord.SurfaceId, provider));
+    },
+
+    stop() {
+        while (cleanups.length) cleanups.pop()?.();
+    },
 
     contextMenus: {
         "user-context": UserContext,

@@ -646,3 +646,292 @@ fn silent_typing_reads_vencords_settings_and_has_its_command() {
     rig.engine.fire_all_timers();
     assert_eq!(enabled(), Some(json!(true)));
 }
+
+static NATIVE_CALLS: Mutex<Vec<(&str, Value)>> = Mutex::new(Vec::new());
+
+/// Keeps what a plugin hands to these natives, which answer null.
+macro_rules! keep_calls {
+    ($($name:literal),+ $(,)?) => {
+        NATIVE_CALLS.lock().unwrap().clear();
+        $(plugins::natives::register($name, |args| {
+            NATIVE_CALLS.lock().unwrap().push(($name, args.clone()));
+            Ok(Value::Null)
+        });)+
+    };
+}
+
+fn native_calls(name: &str) -> Vec<Value> {
+    let calls = NATIVE_CALLS.lock().unwrap();
+    calls
+        .iter()
+        .filter(|(called, _)| *called == name)
+        .map(|(_, args)| args.clone())
+        .collect()
+}
+
+#[test]
+fn the_devices_page_shows_names_exact_times_and_what_is_new_once() {
+    let mut rig = Rig::new();
+    log_in();
+    let session = |id: &str, os: &str, platform: &str| {
+        json!({
+            "id_hash": id,
+            "approx_last_used_time": "2026-01-02T03:04:05Z",
+            "client_info": { "os": os, "platform": platform, "location": "Oslo" },
+        })
+    };
+    let listed = json!({ "user_sessions": [session("pc", "Windows", "Discord Client"), session("phone", "Android", "Discord Android")] });
+    let answered = listed.clone();
+    let _requests = answer(move |_, path| {
+        if path == "/auth/sessions" {
+            answered.clone()
+        } else {
+            json!({})
+        }
+    });
+    rig.with_modals("BetterSessions");
+    let open = |rig: &mut Rig| {
+        super::reply(rig, "equicord:sessions-response", "/auth/sessions", listed.clone()).unwrap()["user_sessions"]
+            .clone()
+    };
+    let page = open(&mut rig);
+    assert_eq!(page[0]["client_info"]["os"], "Windows");
+    assert_eq!(page[0]["client_info"]["platform"], "NEW · Discord Client");
+    let place = page[0]["client_info"]["location"].as_str().unwrap();
+    assert!(place.starts_with("Oslo · ") && place.contains("2026"), "{place}");
+    assert_eq!(open(&mut rig)[0]["client_info"]["platform"], "Discord Client");
+
+    for id in ["pc", "phone"] {
+        rig.click("device_row", "BetterSessions", id, json!({ "action": "rename" }));
+        rig.modal("name", Some(" Mine "));
+        rig.modal("save", None);
+    }
+    // The open page still has the old name in its row.
+    let rows = visible_for_slot("device_row");
+    assert!(rows.iter().all(|row| row.meta["node"].to_string().contains("Mine*")));
+    let page = open(&mut rig);
+    assert_eq!(page[0]["client_info"]["os"], "Mine*");
+    assert_eq!(page[0]["client_info"]["platform"], "Windows · Discord Client");
+    // Phoenix draws a phone for exactly this system.
+    assert_eq!(page[1]["client_info"]["os"], "Android");
+    assert_eq!(page[1]["client_info"]["platform"], "Mine* · Discord Android");
+    let rows = visible_for_slot("device_row");
+    assert!(rows.iter().all(|row| !row.meta["node"].to_string().contains("Mine*")));
+    assert_valid_ui_node(&rows[0].meta["node"], "BetterSessions.row");
+    crate::plugin_api::notifications::clear_log();
+    rig.disable("BetterSessions");
+    assert!(visible_for_slot("device_row").is_empty());
+    crate::api::rest::clear_test_mock();
+    crate::api::state::reset();
+}
+
+#[test]
+fn a_connection_is_opened_as_a_link_other_plugins_see() {
+    let mut rig = Rig::new();
+    keep_calls!("openLink", "openExternal");
+    rig.builtin("ShowConnections");
+    let click = json!({ "slot": "profile_section", "owner": "ShowConnections", "action": "https://steamcommunity.com/profiles/1" });
+    rig.after("equicord:extension-click", &click.to_string());
+    rig.pump();
+    assert_eq!(
+        native_calls("openLink"),
+        [json!(["https://steamcommunity.com/profiles/1"])]
+    );
+    assert!(native_calls("openExternal").is_empty());
+}
+
+#[test]
+fn a_profile_discord_refuses_is_made_from_the_user() {
+    const STRANGER: &str = "777777777777777777";
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    let requests = answer(
+        |_, _| json!({ "id": STRANGER, "username": "nobody", "public_flags": 1 << 22 | 1 << 6, "avatar": "a_00", "accent_color": 255 }),
+    );
+    rig.builtin("ValidUser");
+    let refused = json!({
+        "method": "GET", "url": format!("/users/{STRANGER}/profile?with_mutual_guilds=true"), "status": 404,
+        "body": { "message": "Unknown User", "code": 10013 },
+    })
+    .to_string();
+    assert!(matches!(
+        rig.before("equicord:profile-refused", &refused),
+        Some(Verdict::Pass)
+    ));
+    rig.pump();
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    let Some(Verdict::Replace(made)) = rig.before("equicord:profile-refused", &refused) else {
+        panic!("no profile was made");
+    };
+    let profile = serde_json::from_str::<Value>(&made).unwrap()["body"].clone();
+    assert_eq!(profile["user"]["username"], "nobody");
+    assert_eq!(profile["user_profile"]["accent_color"], 255);
+    let badges: Vec<_> = profile["badges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|badge| badge["id"].clone())
+        .collect();
+    assert_eq!(badges, ["hypesquad_house_1", "active_developer", "premium"]);
+    crate::api::rest::clear_test_mock();
+    crate::api::state::reset();
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn a_press_on_a_profile_banner_opens_it() {
+    use crate::plugin_api::surface_classes::{MouseData, PointerTargets, SurfaceEvent};
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    plugins::natives::register("shownProfile", |args| {
+        Ok(if args[0] == true { Value::Null } else { json!("1") })
+    });
+    plugins::natives::register("userBannerOverride", |_| Ok(json!("https://example.com/banner.png")));
+    rig.with_modals("ViewIcons");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let (reply, _done) = sync_channel(1);
+    rig.engine.handle(Task::RenderSurface {
+        surface: "profileBanner",
+        deadline,
+        reply,
+    });
+    let elements =
+        json!([{ "id": "7", "surface": "profileBanner", "nativeId": "profile-banner", "bounds": [0, 0, 300, 105] }]);
+    rig.engine.handle(Task::SurfaceFrame {
+        window: 1,
+        elements: elements.to_string(),
+    });
+    let press = |rig: &mut Rig, button| {
+        let (reply, flags) = sync_channel(1);
+        rig.engine.handle(Task::SurfacePointer {
+            surface: "profileBanner",
+            element: 7,
+            event: SurfaceEvent::Down,
+            input: MouseData {
+                button,
+                ..MouseData::default()
+            },
+            targets: PointerTargets::default(),
+            flags: 0,
+            deadline,
+            reply,
+        });
+        rig.engine.fire_all_timers();
+        rig.pump();
+        flags.try_recv().unwrap()
+    };
+    assert_eq!(press(&mut rig, 2), 0);
+    assert_eq!(rig.storage("ViewIcons")["modal"], Value::Null);
+    assert_eq!(press(&mut rig, 0), 3);
+    assert_eq!(
+        rig.storage("ViewIcons")["modal"]["body"]["src"],
+        "https://example.com/banner.png"
+    );
+}
+
+#[test]
+fn edit_users_shows_images_from_this_computer_and_draws_the_tags_phoenix_lacks() {
+    const IMAGE: &str = "data:image/png;base64,iVBORw0KGgo=";
+    const USER: &str = "777777777777777777";
+    let mut rig = Rig::new();
+    keep_calls!("setUserAvatar", "setUserBanner");
+    settings_model::put("plugins.EditUsers.users", json!({ USER: { "tag": "ORIGINAL_POSTER" } }));
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name EditUsers\n"))
+        .unwrap();
+    settings_model::set("plugins.EditUsers.enabled", true);
+    let seeded = format!(
+        "equicord.dataStore.createStore('VencordEditUsers', 'images').set('{USER}', {{ avatar: '{IMAGE}', banner: '{IMAGE}' }});\n{code}"
+    );
+    rig.load("EditUsers", &seeded);
+    rig.pump();
+    assert_eq!(native_calls("setUserAvatar").last(), Some(&json!([USER, IMAGE])));
+    assert_eq!(native_calls("setUserBanner").last(), Some(&json!([USER, IMAGE])));
+
+    let message = json!({ "id": "5", "channel_id": "2", "content": "hi", "author": { "id": USER, "username": "nobody", "bot": true }, "member": { "avatar": "cd" } });
+    let Some(Verdict::Replace(live)) = rig.before("MESSAGE_CREATE", &message.to_string()) else {
+        panic!("the message was not changed");
+    };
+    let live: Value = serde_json::from_str(&live).unwrap();
+    // Without a banner of its own Phoenix would not ask for one.
+    assert!(live["author"]["banner"].is_string());
+    assert_eq!(live["author"]["bot"], false);
+    assert_eq!(live["member"]["avatar"], Value::Null);
+    rig.disable("EditUsers");
+    rig.pump();
+    assert_eq!(native_calls("setUserAvatar").last(), Some(&json!([USER, null])));
+    settings_model::put("plugins.EditUsers.users", json!({}));
+}
+
+#[test]
+fn the_profile_editor_copies_the_colors_of_the_own_theme() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    keep_calls!("copyToClipboard", "showToast");
+    rig.builtin("FakeProfileThemes");
+    let button = visible_for_slot("profile_editor");
+    assert_valid_ui_node(&button[0].meta["node"], "FakeProfileThemes.editor");
+    rig.click(
+        "profile_editor",
+        "FakeProfileThemes",
+        "copy",
+        json!({ "action": "copy" }),
+    );
+    assert!(native_calls("copyToClipboard").is_empty());
+    rig.ui_action("FakeProfileThemes", "", "primary", Some("#ff0000"));
+    rig.click(
+        "profile_editor",
+        "FakeProfileThemes",
+        "copy",
+        json!({ "action": "copy" }),
+    );
+    let copied = native_calls("copyToClipboard")[0][0].as_str().unwrap().to_owned();
+    let hidden: String = copied
+        .trim()
+        .chars()
+        .filter_map(|char| char::from_u32(char as u32 - 0xe0000))
+        .collect();
+    assert_eq!(hidden, "[#ff0000,#000000]");
+    rig.disable("FakeProfileThemes");
+}
+
+#[test]
+fn default_emojis_are_taken_out_of_the_recents_in_the_settings() {
+    let mut rig = Rig::new();
+    log_in();
+    // Field 6, the emoji map, with the keys "joy" and "wave". One byte tells the length of each part.
+    let entry = |name: &str| {
+        let mut entry = vec![0x0a, name.len() as u8];
+        entry.extend(name.as_bytes());
+        [vec![0x0a, entry.len() as u8], entry].concat()
+    };
+    let map = [entry("joy"), entry("wave")].concat();
+    let settings = [vec![0x32, map.len() as u8], map].concat();
+    let encoded = {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.encode(settings)
+    };
+    let requests = answer(move |_, _| json!({ "settings": encoded }));
+    rig.builtin("ExpressionManager");
+    rig.pump();
+    let list = |rig: &mut Rig| rig.render_ui("ExpressionManager", "defaultRecents").unwrap();
+    let page = list(&mut rig);
+    assert_valid_ui_node(&page, "ExpressionManager.defaultRecents");
+    assert!(page.to_string().contains(":joy:") && page.to_string().contains(":wave:"));
+    rig.ui_action("ExpressionManager", "defaultRecents", "remove:6:joy", None);
+    rig.pump();
+    let sent = body_of(&last(&requests, "PATCH"))["settings"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        sent.contains("d2F2Z") || sent.contains("3YXZl") || sent.contains("dhdm"),
+        "{sent}"
+    );
+    let page = list(&mut rig).to_string();
+    assert!(!page.contains(":joy:") && page.contains(":wave:"), "{page}");
+    rig.disable("ExpressionManager");
+    crate::api::rest::clear_test_mock();
+    crate::api::state::reset();
+}
