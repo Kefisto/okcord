@@ -1,5 +1,7 @@
 # Code of conduct
 
+> This is a fork of [Equicord 2](https://github.com/Equicord/Equicord-2). The rules below are theirs and hold here too, except: work lands on `main`, there is no `dev` branch, and questions go to this repository's issues, not to the Equicord Discord server.
+
 This covers the repository, its issues and pull requests, and the Equicord Discord server when the talk there is about this project.
 
 - Be decent to people. Argue about the code and the idea, not about who wrote it.

@@ -1,8 +1,6 @@
 name: Release
+# Started by hand only: a build goes out once it was tried in a live Discord, not on every push.
 on:
-    push:
-        branches:
-            - main
     workflow_dispatch:
 permissions:
     contents: read
@@ -19,11 +17,11 @@ jobs:
             matrix:
                 include:
                     - os: windows-latest
-                      lib: equicord.dll
+                      lib: okcord.dll
                     - os: ubuntu-latest
-                      lib: libequicord.so
+                      lib: libokcord.so
                     - os: macos-latest
-                      lib: libequicord.dylib
+                      lib: libokcord.dylib
 
         steps:
             - name: Checkout repository

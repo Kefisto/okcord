@@ -7,11 +7,11 @@ fn main() {
     #[cfg(target_os = "macos")]
     const PRELOAD: &str = "DYLD_INSERT_LIBRARIES";
     #[cfg(target_os = "macos")]
-    const LIB: &str = "libequicord.dylib";
+    const LIB: &str = "libokcord.dylib";
     #[cfg(not(target_os = "macos"))]
     const PRELOAD: &str = "LD_PRELOAD";
     #[cfg(not(target_os = "macos"))]
-    const LIB: &str = "libequicord.so";
+    const LIB: &str = "libokcord.so";
 
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
     let brand = brand::Brand::from_args(&mut args).unwrap_or_else(|err| fail(err));
@@ -32,7 +32,7 @@ fn main() {
     });
     #[cfg(not(target_os = "macos"))]
     let Some(target) = args.next() else {
-        fail("usage: equicord-inject [--name NAME] [--icon IMAGE] [LIBRARY] <discord-binary> [args...]");
+        fail("usage: okcord-inject [--name NAME] [--icon IMAGE] [LIBRARY] <discord-binary> [args...]");
     };
     if !target.exists() {
         fail(format_args!("Discord Phoenix not found at {}", target.display()));
@@ -44,7 +44,7 @@ fn main() {
         use std::os::unix::fs::MetadataExt;
         if target.join("Contents/Resources/equicord-source").exists() {
             fail(format_args!(
-                "{} is an Equicord copy. Pass the original Discord Phoenix app",
+                "{} is an Okcord copy. Pass the original Discord Phoenix app",
                 target.display()
             ));
         }
@@ -54,7 +54,7 @@ fn main() {
         let copy = apps.join(
             brand
                 .as_ref()
-                .map_or("Equicord Phoenix.app".into(), |brand| format!("{}.app", brand.name)),
+                .map_or("Okcord Phoenix.app".into(), |brand| format!("{}.app", brand.name)),
         );
         let icns = brand.as_ref().map(|brand| brand.icns().unwrap_or_else(|err| fail(err)));
         let exe_rel = bundle::executable(&target).unwrap_or_else(|err| fail(err));
@@ -88,7 +88,7 @@ fn main() {
             .output()
             .is_ok_and(|out| String::from_utf8_lossy(&out.stderr).contains("Signature=adhoc"));
         if !adhoc || std::fs::read_to_string(&stamp_file).ok().as_deref() != Some(stamp.as_str()) {
-            println!("equicord-inject: copying {} to {}", target.display(), copy.display());
+            println!("okcord-inject: copying {} to {}", target.display(), copy.display());
             for old in std::fs::read_dir(&apps).into_iter().flatten().flatten() {
                 if old.path().join("Contents/Resources/equicord-source").is_file() {
                     let _ = std::fs::remove_dir_all(old.path());
@@ -199,7 +199,7 @@ fn library(given: Option<std::path::PathBuf>, beside_installer: &str) -> std::pa
 }
 
 fn fail(message: impl std::fmt::Display) -> ! {
-    eprintln!("equicord-inject: {message}");
+    eprintln!("okcord-inject: {message}");
     std::process::exit(1);
 }
 
@@ -232,7 +232,7 @@ fn main() {
             app_dir().and_then(|app| {
                 let loader = std::env::current_exe().map_err(SetupError::NoInstallerPath)?;
                 let ask = |question: &str| {
-                    print!("equicord-inject: {question} ");
+                    print!("okcord-inject: {question} ");
                     let _ = std::io::Write::flush(&mut std::io::stdout());
                     let mut answer = String::new();
                     let _ = std::io::stdin().read_line(&mut answer);
@@ -241,18 +241,18 @@ fn main() {
                 let brand = if brand.is_some() {
                     brand
                 } else if matches!(
-                    ask("apply Equicord branding? [y/N]").to_ascii_lowercase().as_str(),
+                    ask("apply Okcord branding? [y/N]").to_ascii_lowercase().as_str(),
                     "y" | "yes"
                 ) {
-                    let name = ask("name [Equicord]:");
-                    let image = ask("image file [Equicord icon]:");
+                    let name = ask("name [Okcord]:");
+                    let image = ask("image file [Okcord icon]:");
                     Some(brand::Brand::new(&name, image.trim_matches('"').as_ref()).map_err(SetupError::Brand)?)
                 } else {
                     None
                 };
-                install(&app, &loader.with_file_name("equicord.dll"), brand.as_ref()).map(Some)
+                install(&app, &loader.with_file_name("okcord.dll"), brand.as_ref()).map(Some)
             }),
-            "installed. Launch Equicord normally.",
+            "installed. Launch Okcord normally.",
         ),
         _ if brand.is_some() => fail("--name, --icon and --image only work with --install"),
         Some("--uninstall") => report(app_dir().and_then(|app| uninstall(&app)), "uninstalled."),
@@ -462,7 +462,7 @@ fn install(
     let flags = load_config::load_flags(&exe).ok_or_else(|| SetupError::LoadFlagsNotFound(exe.clone()))?;
     let val = flags.value;
     let mut patching = open_for_patching(&exe)?;
-    branding::uninstall(app, &mut patching).map_err(|err| SetupError::Write("Equicord branding backup", err))?;
+    branding::uninstall(app, &mut patching).map_err(|err| SetupError::Write("Okcord branding backup", err))?;
     let staged = app.join("version.dll.new");
     std::fs::copy(loader, &staged)
         .and_then(|_| std::fs::rename(&staged, app.join("version.dll")))
@@ -473,7 +473,7 @@ fn install(
     if val.allows_app_dir() {
         drop(patching);
         if let Some(brand) = brand {
-            branding::install(app, &exe, brand).map_err(|err| SetupError::Write("Equicord branding", err))?;
+            branding::install(app, &exe, brand).map_err(|err| SetupError::Write("Okcord branding", err))?;
         }
         return Ok(Installed::AlreadyAllowsAppDir);
     }
@@ -483,7 +483,7 @@ fn install(
     write_flags(&exe, &mut patching, flags.offset, patched)?;
     drop(patching);
     if let Some(brand) = brand {
-        branding::install(app, &exe, brand).map_err(|err| SetupError::Write("Equicord branding", err))?;
+        branding::install(app, &exe, brand).map_err(|err| SetupError::Write("Okcord branding", err))?;
     }
     Ok(Installed::Patched { from: val, to: patched })
 }
@@ -496,7 +496,7 @@ fn uninstall(app: &std::path::Path) -> Result<Option<Uninstalled>, SetupError> {
         .ok()
         .and_then(|text| SavedFlags::parse(&text));
     let mut patching = open_for_patching(&exe)?;
-    branding::uninstall(app, &mut patching).map_err(|err| SetupError::Write("Equicord branding backup", err))?;
+    branding::uninstall(app, &mut patching).map_err(|err| SetupError::Write("Okcord branding backup", err))?;
     remove_if_present(&app.join("version.dll"), "version.dll")?;
     let outcome = if let Some(saved) = saved {
         match load_config::load_flags(&exe) {
@@ -523,9 +523,9 @@ fn report(result: Result<Option<impl std::fmt::Display>, SetupError>, closing: &
     match result {
         Ok(outcome) => {
             if let Some(line) = outcome {
-                println!("equicord-inject: {line}");
+                println!("okcord-inject: {line}");
             }
-            println!("equicord-inject: {closing}");
+            println!("okcord-inject: {closing}");
         }
         Err(err) => fail(err),
     }
@@ -607,7 +607,7 @@ fn launch_and_inject() {
             .nth(1)
             .map(PathBuf::from)
             .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dll"))),
-        "equicord.dll",
+        "okcord.dll",
     );
 
     let app = app_dir().unwrap_or_else(|err| fail(err));
@@ -697,11 +697,9 @@ fn launch_and_inject() {
     unsafe { ResumeThread(thread.as_raw_handle()) };
     drop(thread);
     drop(process);
-    println!("equicord-inject: loaded into Discord Phoenix (pid {})", info.process_id);
+    println!("okcord-inject: loaded into Discord Phoenix (pid {})", info.process_id);
     if app.join("version.dll").is_file() {
-        println!(
-            "equicord-inject: version.dll is installed there, so that copy attached first and this one stays idle"
-        );
+        println!("okcord-inject: version.dll is installed there, so that copy attached first and this one stays idle");
     }
 }
 
@@ -716,7 +714,7 @@ mod tests {
     const RECORD: &str = "8286 2048 1610612737";
     const FILE_SHARE_READ: u32 = 1;
     const EQUICORD: brand::Brand = brand::Brand {
-        name: std::borrow::Cow::Borrowed("Equicord"),
+        name: std::borrow::Cow::Borrowed("Okcord"),
         image: None,
     };
 
@@ -734,7 +732,7 @@ mod tests {
             r#"{"runtime_executable": "Discord.exe"}"#,
         )
         .unwrap();
-        let loader = app.join("equicord.dll");
+        let loader = app.join("okcord.dll");
         std::fs::write(&loader, b"loader bytes").unwrap();
         (app, loader)
     }
@@ -995,7 +993,7 @@ mod tests {
         std::fs::remove_dir_all(&app).unwrap();
         let loader_dir = app.with_file_name(format!("equicord-inject-loader-{}", std::process::id()));
         std::fs::create_dir_all(&loader_dir).unwrap();
-        let loader_copy = loader_dir.join("equicord.dll");
+        let loader_copy = loader_dir.join("okcord.dll");
         std::fs::write(&loader_copy, b"loader bytes").unwrap();
 
         for err in [

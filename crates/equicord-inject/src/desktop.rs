@@ -6,7 +6,7 @@ use crate::brand::Brand;
 
 // Desktops match a window to the entry named after its app id.
 const APP_ID: &str = "com.discord.libdiscord";
-const MARKER: &str = "X-Equicord-Branding=true";
+const MARKER: &str = "X-Okcord-Branding=true";
 
 pub fn data_home() -> Option<PathBuf> {
     std::env::var_os("XDG_DATA_HOME")
@@ -52,7 +52,7 @@ pub fn restore(data: &Path) -> io::Result<()> {
     } else {
         fs::remove_file(&entry)?;
     }
-    match fs::remove_file(data.join("equicord/branding.png")) {
+    match fs::remove_file(data.join("okcord/branding.png")) {
         Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
         _ => Ok(()),
     }
@@ -61,7 +61,7 @@ pub fn restore(data: &Path) -> io::Result<()> {
 pub fn install(data: &Path, brand: &Brand, lib: &Path, target: &Path, appimage: bool) -> io::Result<()> {
     let png = brand.png(512).map_err(io::Error::other)?;
     let target = fs::canonicalize(target)?;
-    let icon = data.join("equicord/branding.png");
+    let icon = data.join("okcord/branding.png");
     let text = format!(
         "[Desktop Entry]\nType=Application\nName={}\nExec=env {} {}{} %u\nIcon={}\nStartupWMClass={APP_ID}\nCategories=Network;InstantMessaging;\nMimeType=x-scheme-handler/discord;\nStartupNotify=true\nTerminal=false\n{MARKER}\n",
         brand.name.replace('\\', r"\\"),
@@ -73,7 +73,7 @@ pub fn install(data: &Path, brand: &Brand, lib: &Path, target: &Path, appimage: 
     restore(data)?;
     let entry = data.join(format!("applications/{APP_ID}.desktop"));
     fs::create_dir_all(data.join("applications"))?;
-    fs::create_dir_all(data.join("equicord"))?;
+    fs::create_dir_all(data.join("okcord"))?;
     fs::write(&icon, png)?;
     let staged = entry.with_extension("desktop.equicord-new");
     fs::write(&staged, text)?;
@@ -108,11 +108,11 @@ mod tests {
                     .unwrap()
                     .contains(&format!("\nName={name}\n"))
             );
-            assert!(data.join("equicord/branding.png").is_file());
+            assert!(data.join("okcord/branding.png").is_file());
         }
         restore(&data).unwrap();
         assert_eq!(fs::read_to_string(&entry).unwrap(), "stock");
-        assert!(!data.join("equicord/branding.png").exists());
+        assert!(!data.join("okcord/branding.png").exists());
         restore(&data).unwrap();
         assert_eq!(fs::read_to_string(&entry).unwrap(), "stock");
         fs::remove_dir_all(&data).unwrap();

@@ -324,7 +324,7 @@ fn saved(app: &Path) -> io::Result<Option<Vec<u8>>> {
     };
     let mut bytes = Vec::new();
     record.take((21 + 2 * MAX_SECTION) as u64).read_to_end(&mut bytes)?;
-    Record::read(&bytes).ok_or_else(|| invalid("invalid Equicord branding backup"))?;
+    Record::read(&bytes).ok_or_else(|| invalid("invalid Okcord branding backup"))?;
     Ok(Some(bytes))
 }
 
@@ -385,14 +385,12 @@ pub(super) fn uninstall(app: &Path, file: &mut File) -> io::Result<()> {
     let Some(bytes) = saved(app)? else {
         return Ok(());
     };
-    let record = Record::read(&bytes).ok_or_else(|| invalid("invalid Equicord branding backup"))?;
+    let record = Record::read(&bytes).ok_or_else(|| invalid("invalid Okcord branding backup"))?;
     if let Some((stamp, offset, current)) = resource_section(file)?
         && stamp == record.stamp
     {
         if !record.owns(stamp, offset, &current) {
-            return Err(invalid(
-                "Phoenix resources changed since Equicord branding was backed up",
-            ));
+            return Err(invalid("Phoenix resources changed since Okcord branding was backed up"));
         }
         replace_section(file, offset, record.original)?;
     }

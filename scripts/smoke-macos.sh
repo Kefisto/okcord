@@ -7,7 +7,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-DYLIB="${EQUICORD_SMOKE_DYLIB:-$ROOT/target/release/libequicord.dylib}"
+DYLIB="${EQUICORD_SMOKE_DYLIB:-$ROOT/target/release/libokcord.dylib}"
 APP_BIN="${EQUICORD_SMOKE_APP:-$HOME/Applications/Equicord Phoenix.app/Contents/MacOS/Discord Development}"
 SOAK="${EQUICORD_SMOKE_SOAK:-8}"
 LOAD_TIMEOUT="${EQUICORD_SMOKE_TIMEOUT:-25}"
@@ -71,8 +71,8 @@ console.log(count);
 ' "$ROOT" "$TMPHOME")"
 
 # Copy existing locate cache if available so smoke startup is fast
-if [[ -d "$HOME/.local/share/equicord/cache" ]]; then
-    cp -R "$HOME/.local/share/equicord/cache" "$TMPHOME/cache" 2>/dev/null || true
+if [[ -d "$HOME/.local/share/okcord/cache" ]]; then
+    cp -R "$HOME/.local/share/okcord/cache" "$TMPHOME/cache" 2>/dev/null || true
 fi
 
 echo "Launching smoke test: $EXPECTED_PLUGINS bundled JS plugins enabled, soak=${SOAK}s"
@@ -86,7 +86,7 @@ DISCORD_DESKTOP_MALLOC_REEXEC=1 \
     "$APP_BIN" --multi-instance --start-minimized --no-tray >"$TMPHOME/stdout.log" 2>"$TMPHOME/stderr.log" &
 PID=$!
 
-LOG="$TMPHOME/equicord.log"
+LOG="$TMPHOME/okcord.log"
 LOADED=0
 for ((i=0; i<LOAD_TIMEOUT*2; i++)); do
     if ! kill -0 "$PID" 2>/dev/null; then
@@ -119,7 +119,7 @@ for ((i=0; i<SOAK*2; i++)); do
     sleep 0.5
 done
 
-echo "--- equicord.log ---"
+echo "--- okcord.log ---"
 cat "$LOG"
 echo "--------------------"
 
@@ -146,7 +146,7 @@ check_present "plugins: .* loaded"
 # Verify no plugin load/start/runtime errors or unavailable subsystems
 BAD_LINES="$(grep -Ei "failed to load|took too long|stopped until the next restart|unavailable|panic|error:" "$LOG" | grep -v "could not fetch current user" || true)"
 if [[ -n "$BAD_LINES" ]]; then
-    echo "FAIL: unexpected error lines in equicord.log:" >&2
+    echo "FAIL: unexpected error lines in okcord.log:" >&2
     echo "$BAD_LINES" >&2
     FAIL=1
 fi

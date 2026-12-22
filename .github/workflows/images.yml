@@ -1,15 +1,6 @@
 name: Newest images
 on:
-    schedule:
-        - cron: "23 5 * * *"
     workflow_dispatch:
-    push:
-        branches:
-            - dev
-        paths:
-            - crates/equicord-loader/**
-            - tools/equicord-images/**
-            - .github/workflows/images.yml
 permissions:
     contents: read
 concurrency:

@@ -77,10 +77,10 @@ body:
       attributes:
           label: Log
           description: |
-              The whole `equicord.log` of the run that crashed.
+              The whole `okcord.log` of the run that crashed.
 
-              Windows: `%LOCALAPPDATA%\Equicord\equicord.log`
-              Linux and macOS: `~/.local/share/equicord/equicord.log`
+              Windows: `%LOCALAPPDATA%\Okcord\okcord.log`
+              Linux and macOS: `~/.local/share/okcord/okcord.log`
 
               Read it before you paste it and take out anything private.
           render: text
@@ -92,7 +92,7 @@ body:
       attributes:
           label: Backtrace or crash report
           description: |
-              Linux: follow [Getting a crash backtrace on Linux](https://github.com/Equicord/Equicord-2/blob/dev/scripts/linux-crash-backtrace.md) and paste `gdb-crash.txt`.
+              Linux: follow [Getting a crash backtrace on Linux](https://github.com/Kefisto/okcord/blob/main/scripts/linux-crash-backtrace.md) and paste `gdb-crash.txt`.
               macOS: the newest `Discord*.ips` from `~/Library/Logs/DiagnosticReports`.
               Windows: whatever the crash showed, if anything.
           render: text

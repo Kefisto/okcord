@@ -1,14 +1,16 @@
 # Security
 
+This is a fork. If the problem is in [Equicord 2](https://github.com/Equicord/Equicord-2) without our changes too, report it there.
+
 ## Supported versions
 
-There are no releases yet. Fixes land on `dev`, so the newest commit on `dev` is the only supported version. Check that the problem is still there before you report it.
+There are no releases yet. Fixes land on `main`, so the newest commit on `main` is the only supported version. Check that the problem is still there before you report it.
 
 ## Reporting a vulnerability
 
-Report it privately through GitHub: open the [Security tab](https://github.com/Equicord/Equicord-2/security) of this repository and choose "Report a vulnerability", or go straight to the [new advisory form](https://github.com/Equicord/Equicord-2/security/advisories/new).
+Report it privately through GitHub: open the [Security tab](https://github.com/Kefisto/okcord/security) of this repository and choose "Report a vulnerability", or go straight to the [new advisory form](https://github.com/Kefisto/okcord/security/advisories/new).
 
-Do not open an issue or a pull request for it, and do not post it in the Discord server.
+Do not open an issue or a pull request for it, and do not post it anywhere public.
 
 Put in the report:
 
@@ -16,7 +18,7 @@ Put in the report:
 - What an attacker can do, and what they need for it (send a message, share a server, get a file onto the machine).
 - Steps or a proof of concept. Use a test account, never someone else's.
 
-The maintainers answer in the advisory, fix it there and publish the advisory once the fix is on `dev`. Say in the report if you want credit.
+The maintainers answer in the advisory, fix it there and publish the advisory once the fix is on `main`. Say in the report if you want credit.
 
 ## What counts
 
@@ -35,6 +37,6 @@ Out of scope:
 
 - That Equicord changes Discord at all, or that using it is against Discord's terms of service.
 - Bugs in Discord Phoenix that exist without Equicord. Those go to Discord.
-- A patch or plugin that stopped working after a Discord update. That is a normal [bug report](https://github.com/Equicord/Equicord-2/issues/new/choose).
+- A patch or plugin that stopped working after a Discord update. That is a normal [bug report](https://github.com/Kefisto/okcord/issues/new/choose).
 - Attacks that need code already running as the user or an administrator on the machine.
 - Plugins and forks that are not in this repository.

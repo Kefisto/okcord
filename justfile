@@ -31,23 +31,23 @@ build-dev: bundle
 [unix]
 [positional-arguments]
 launch *args:
-    target/release/equicord-inject "$@"
+    target/release/okcord-inject "$@"
 
 # Start Discord Phoenix once with the loader from the last release build
 [windows]
 launch:
-    target\release\equicord-inject.exe
+    target\release\okcord-inject.exe
 
 # Build, then launch
 [unix]
 [positional-arguments]
 build-launch *args: build
-    target/release/equicord-inject "$@"
+    target/release/okcord-inject "$@"
 
 # Build, then launch
 [windows]
 build-launch: build
-    target\release\equicord-inject.exe
+    target\release\okcord-inject.exe
 
 # Same as build-launch, with a debug build
 [unix]
@@ -63,12 +63,12 @@ dev: build-dev
 # Install the loader from the last release build into Discord Phoenix (Windows)
 [windows]
 inject *args:
-    {{ if path_exists(justfile_directory() / "target/release/equicord-inject.exe") == "true" { "" } else { error("No release build. Run just build-inject") } }}target\release\equicord-inject.exe --install {{ args }}
+    {{ if path_exists(justfile_directory() / "target/release/okcord-inject.exe") == "true" { "" } else { error("No release build. Run just build-inject") } }}target\release\okcord-inject.exe --install {{ args }}
 
 # Build, then inject (Windows)
 [windows]
 build-inject *args: build
-    target\release\equicord-inject.exe --install {{ args }}
+    target\release\okcord-inject.exe --install {{ args }}
 
 # Remove the installed loader (Windows)
 [windows]

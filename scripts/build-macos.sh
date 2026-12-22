@@ -20,9 +20,9 @@ ssh -o BatchMode=yes "$host" "set -e
     CARGO_TARGET_DIR=~/$dir/target cargo build --release --target aarch64-apple-darwin -p equicord-loader -p equicord-inject
     out=~/$dir/target/aarch64-apple-darwin/release
     mkdir ~/$dir/$name
-    cp \$out/libequicord.dylib \$out/equicord-inject ~/$dir/$name/
+    cp \$out/libokcord.dylib \$out/equicord-inject ~/$dir/$name/
     cp scripts/macos-README.md ~/$dir/$name/README.md
-    codesign --force --sign - ~/$dir/$name/libequicord.dylib ~/$dir/$name/equicord-inject
+    codesign --force --sign - ~/$dir/$name/libokcord.dylib ~/$dir/$name/equicord-inject
     cd ~/$dir && zip -qr $name.zip $name"
 
 mkdir -p dist

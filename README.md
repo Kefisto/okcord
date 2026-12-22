@@ -1,106 +1,72 @@
-# [<img src="https://equicord.org/assets/favicon.png" width="40" align="left" alt="Equicord">](https://github.com/Equicord/Equicord-2) Equicord
+<img src="assets/icon.svg" width="64" height="64" alt="">
 
-[![Equicord](https://img.shields.io/badge/Equicord-grey?style=flat)](https://github.com/Equicord/Equicord-2)
-[![Tests](https://github.com/Equicord/Equicord-2/actions/workflows/test.yml/badge.svg?branch=dev)](https://github.com/Equicord/Equicord-2/actions/workflows/test.yml)
-[![Discord](https://img.shields.io/discord/1173279886065029291.svg?color=768AD4&label=Discord&logo=discord&logoColor=white)](https://equicord.org/discord)
+# Okcord
 
-Equicord for Discord Phoenix, Discord's native desktop client.
+Vencord's plugins for **Discord Phoenix**, Discord's native desktop client written in Rust.
 
-You can join our [Discord server](https://equicord.org/discord) for commits, changes, chatting, or even support.
+Phoenix has no Electron and no JavaScript, so Vencord does not run on it. This is a fork of [Equicord 2](https://github.com/Equicord/Equicord-2), a mod loader for Phoenix, that brings Vencord's own plugins to what they did on the old client. It is not affiliated with Vencord, Equicord or Discord.
 
-> :exclamation: **This is not production ready.** There are no releases yet, and a Discord update can break a feature until it is fixed.
+> [!WARNING]
+> **Early.** It starts and draws its settings in a live Discord, but the plugins were mostly checked offline, against a copy of the real `Discord.exe` (stable 2.0.101989). Expect bugs and crashes, and use a spare account.
 
-## Platforms
+## What works
 
-| Platform | State |
+| Of Vencord's 168 plugins | Count |
 | --- | --- |
-| Windows | The furthest along. Every feature is built here first. |
-| Linux | Plugins, gateway events and the settings pages work. Message hooks, REST, toasts, the typing hook and devtools are not ported yet. |
-| macOS | The loader attaches. Plugins and the settings pages are not ported yet. |
+| Full | 104 |
+| Partial, a detail is missing | 51 |
+| Not possible in Phoenix | 5 |
+| Only for the website, Vesktop or plugin developers | 8 |
 
-## Installing Equicord Devbuild
+[docs/vencord-parity.md](docs/vencord-parity.md) lists every plugin and what is missing. "Full" is judged by reading the original and by offline tests.
 
-### Dependencies
+Windows x64 comes first. Some hooks also work on Linux x64, macOS is untested.
 
-[Git](https://git-scm.com/download), [Rust](https://rustup.rs), [just](https://just.systems), [Node.JS](https://nodejs.org) 22.18 or newer and [pnpm](https://pnpm.io) are required.
+Added to Equicord 2:
 
-Clone Equicord:
+- Plugins can change messages from history, search and pins, and profiles, before Phoenix reads them (`rewriteHistory`, `onProfileResponse`).
+- Native hooks for name and mention colors, typing, reactions, replies, pinned DMs, picture addresses, a zoom lens, voice messages and more.
+- SpotifyControls and oneko.
+- A small settings sync server, [cloud/](cloud/README.md), that Vencord can use too.
+- A test that installs all hooks together into a mapped `Discord.exe`, since a locator can pass alone and still fail once another hook changed the code it reads.
+
+## Build and run
+
+There are no releases yet. You need [Git](https://git-scm.com), [Rust](https://rustup.rs), [just](https://just.systems), [Node.js](https://nodejs.org) 22.18 or newer, [pnpm](https://pnpm.io) and Discord Phoenix. On Windows also the MSVC build tools.
 
 ```shell
-git clone https://github.com/Equicord/Equicord-2
-cd Equicord-2
-```
-
-Install dependencies:
-
-```shell
+git clone https://github.com/Kefisto/okcord
+cd okcord
 just setup
-```
-
-Build Equicord:
-
-```shell
 just build
 ```
 
-### Running
-
-Windows
+Close Discord, also in the tray, then on Windows:
 
 ```shell
-just inject
+just launch     # starts Phoenix once with the mod, changes no Discord files
+just inject     # installs it: puts version.dll next to Discord.exe and changes one byte of it
+just uninject   # removes it again
 ```
 
-Close Discord Phoenix first. `just uninject` removes it, and `just launch` starts Phoenix with Equicord loaded once.
+On Linux, `just launch /path/to/discord-phoenix`.
 
-Linux
+Turn plugins on in Discord's settings under **Okcord**. If Discord crashes, start it the normal way and look at `%LOCALAPPDATA%\Okcord\okcord.log` (`~/.local/share/okcord/okcord.log` on Linux). Read a log before you post it.
 
-```shell
-just launch /path/to/discord-phoenix
-```
+The updater is off, since this fork has no releases to update from.
 
-Or start Phoenix with `LD_PRELOAD=/path/to/libequicord.so`.
+## По-русски
 
-MacOS
-
-```shell
-just launch "/path/to/Discord Phoenix.app"
-```
-
-It copies Phoenix to `~/Applications/Equicord Phoenix.app`, signs the copy and starts it with Equicord loaded.
-
-To use your own name and icon, add `--name` and `--icon` (or `--image`). PNG, JPEG, WebP, GIF and ICO files work.
-
-```shell
-target\release\equicord-inject.exe --install --name "My Chat" --icon C:\path\to\icon.png
-just launch --name "My Chat" --icon /path/to/icon.png /path/to/discord-phoenix
-```
-
-On Windows, `just inject` also takes them, but a name with spaces only works with the command above. On Linux and macOS, launching without them goes back to the default.
-
-The log is in `~/.local/share/equicord/equicord.log` on Linux and macOS.
-
-## Contributing
-
-Start with [CONTRIBUTING.md](CONTRIBUTING.md). Run `just` to list the build, lint and test recipes.
+Плагины Vencord для нового Discord на Rust (Phoenix). Форк Equicord 2, к командам Vencord, Equicord и Discord отношения не имеет. В живом Discord запускается, но большинство плагинов проверено только без него, поэтому бери запасной аккаунт. Полностью готовы 104 плагина из 168, остальное расписано в [docs/vencord-parity.md](docs/vencord-parity.md). Баги пиши сюда, а не в Equicord.
 
 ## Disclaimer
 
-Discord is a trademark of Discord Inc. and is mentioned solely for descriptive purposes. Mention of Discord does not imply any affiliation with or endorsement by Discord Inc.
+Client mods are against Discord's terms of service, and an account can be disabled for using one. Discord is a trademark of Discord Inc.
 
-<details>
-<summary>Using Equicord violates Discord's terms of service</summary>
+## Credits and license
 
-Client modifications are against Discord’s Terms of Service.
+- [Equicord 2](https://github.com/Equicord/Equicord-2) by thororen, prism and contributors: the loader, the plugin engine and most ports. Its full history is kept here.
+- [Vencord](https://github.com/Vendicated/Vencord) by Vendicated and contributors: the original plugins.
+- [PhoeCord](https://github.com/Nanda070/phoecord): several hooks are adapted from it or were found by it. Those files say so.
 
-However, Discord is pretty indifferent about them and there are no known cases of users getting banned for using client mods! So you should generally be fine if you don’t use plugins that implement abusive behaviour. But no worries, all inbuilt plugins are safe to use!
-
-Regardless, if your account is essential to you and getting disabled would be a disaster for you, you should probably not use any client mods (not exclusive to Equicord), just to be safe.
-
-Additionally, make sure not to post screenshots with Equicord in a server where you might get banned for it.
-
-</details>
-
-## License
-
-Equicord is free software under the GNU General Public License, version 3 or any later version. The full text is in [LICENSE](LICENSE).
+GPL-3.0-or-later, see [LICENSE](LICENSE). Much of this fork's own code was written with Claude Code.

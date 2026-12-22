@@ -10,7 +10,7 @@ publish.workspace = true
 workspace = true
 
 [[bin]]
-name = "equicord-inject"
+name = "okcord-inject"
 path = "src/main.rs"
 
 [dependencies]

@@ -10,7 +10,7 @@ Release builds are stripped. From the Equicord checkout:
 CARGO_PROFILE_RELEASE_STRIP=false CARGO_PROFILE_RELEASE_DEBUG=1 cargo build --release -p equicord-loader
 ```
 
-The library is `target/release/libequicord.so` in the checkout.
+The library is `target/release/libokcord.so` in the checkout.
 
 ## 2. Extract the AppImage once
 
@@ -32,7 +32,7 @@ gdb -q ~/squashfs-root/usr/bin/discord-phoenix
 Then in gdb, with full paths (gdb does not expand `~` or `$HOME` everywhere):
 
 ```text
-set environment LD_PRELOAD=/full/path/to/checkout/target/release/libequicord.so
+set environment LD_PRELOAD=/full/path/to/checkout/target/release/libokcord.so
 set pagination off
 set logging file /home/you/gdb-crash.txt
 set logging enabled on
@@ -58,6 +58,6 @@ quit
 ## 5. Send back
 
 - `~/gdb-crash.txt`
-- `~/.local/share/equicord/equicord.log`
+- `~/.local/share/okcord/okcord.log`
 - the Phoenix build, from the AppImage file name
 - the Equicord commit: `git log --oneline -1`

@@ -9,7 +9,7 @@
    ./equicord-inject
    ```
 
-The first run copies `/Applications/Discord Phoenix.app` to `~/Applications/Equicord Phoenix.app`, signs the copy ad hoc and starts it with Equicord loaded. Later runs reuse the copy and copy again after Discord Phoenix updates. Keep this folder where it is, the copy loads `libequicord.dylib` from here.
+The first run copies `/Applications/Discord Phoenix.app` to `~/Applications/Equicord Phoenix.app`, signs the copy ad hoc and starts it with Equicord loaded. Later runs reuse the copy and copy again after Discord Phoenix updates. Keep this folder where it is, the copy loads `libokcord.dylib` from here.
 
 Discord Phoenix somewhere else:
 
@@ -29,6 +29,6 @@ macOS may ask again for keychain, camera or microphone access for the copy. Allo
 
 ## Send back
 
-- `~/.local/share/equicord/equicord.log`
+- `~/.local/share/okcord/okcord.log`
 - the Terminal output
 - if it crashed, the newest `Discord*.ips` from `~/Library/Logs/DiagnosticReports`

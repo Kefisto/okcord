@@ -1,5 +1,7 @@
 # Contributing
 
+> This is a fork of [Equicord 2](https://github.com/Equicord/Equicord-2). The rules below are theirs and hold here too, except: work lands on `main`, there is no `dev` branch, and questions go to this repository's issues, not to the Equicord Discord server.
+
 Equicord for Discord Phoenix is a native library that runs inside Discord's process. A mistake here does not throw in a console, it crashes someone's Discord. Most of the rules below come from that.
 
 - [docs/architecture.md](docs/architecture.md): how the loader is put together.

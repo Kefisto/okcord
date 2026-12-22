@@ -6,9 +6,9 @@ body:
     - type: markdown
       attributes:
           value: |
-              Issues are for bugs in this repository. For help with installing or using Equicord, ask in the [Discord server](https://equicord.org/discord).
+              This is a fork of [Equicord 2](https://github.com/Equicord/Equicord-2) for Discord Phoenix, the native client. Please do not report its bugs to Equicord or Vencord.
 
-              This is Equicord for Discord Phoenix, the native client. Bugs in Equicord for the normal Discord app belong in [Equicord/Equicord](https://github.com/Equicord/Equicord-2/issues).
+              `docs/vencord-parity.md` lists what is known to be missing.
 
               If Discord crashes, freezes or does not start, use the crash report form instead.
 
@@ -82,10 +82,10 @@ body:
       attributes:
           label: Log
           description: |
-              The lines of `equicord.log` from around the time it happened.
+              The lines of `okcord.log` from around the time it happened.
 
-              Windows: `%LOCALAPPDATA%\Equicord\equicord.log`
-              Linux and macOS: `~/.local/share/equicord/equicord.log`
+              Windows: `%LOCALAPPDATA%\Okcord\okcord.log`
+              Linux and macOS: `~/.local/share/okcord/okcord.log`
 
               Read it before you paste it and take out anything private.
           render: text
@@ -99,8 +99,4 @@ body:
           options:
               - label: I searched the open and closed issues and this one is not there.
                 required: true
-              - label: This is not a support request.
-                required: true
               - label: I want to fix this myself.
-              - label: I understand that an issue that breaks these is closed and can get me blocked.
-                required: true
