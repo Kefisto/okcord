@@ -1067,8 +1067,8 @@ declare namespace Equicord {
          * emoji is its id, or its text when it is not custom. */
         watchReactions?(enabled: boolean): void;
         /** The avatars drawn in a reaction button. False when it was not drawn yet. With `clickable` a click on one sends
-         * "equicord:reactor-click" with { messageId, userId } and does not react. */
-        setReactors?(messageId: string, emoji: string, burst: boolean, users: { id: string; avatar: string; }[], clickable?: boolean): boolean;
+         * "equicord:reactor-click" with { messageId, userId } and does not react, and a hover shows the name. */
+        setReactors?(messageId: string, emoji: string, burst: boolean, users: { id: string; avatar: string; name?: string; }[], clickable?: boolean): boolean;
     }
 
     type DataStoreKey = string | number | Date | DataStoreKey[];

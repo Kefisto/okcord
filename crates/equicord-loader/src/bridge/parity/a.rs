@@ -551,7 +551,10 @@ fn reactions_show_who_reacted_and_a_click_on_one_opens_them() {
     }
     let call = rig.last_call("WhoReacted", "setReactors");
     assert_eq!(call[1], FIRST);
-    assert_eq!(call[4][0]["id"], OTHER);
+    assert_eq!(
+        (&call[4][0]["id"], &call[4][0]["name"]),
+        (&json!(OTHER), &json!("nobody"))
+    );
     assert_eq!(call[5], true);
     rig.after(
         "equicord:reactor-click",

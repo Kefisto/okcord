@@ -16,8 +16,18 @@ interface Reaction {
     emoji: string;
     burst: boolean;
     /** Null until they are fetched. */
-    users: Map<string, string> | null;
+    users: Map<string, Reactor> | null;
 }
+
+interface Reactor {
+    avatar: string;
+    name: string;
+}
+
+const reactorOf = (user: any): Reactor => ({
+    avatar: getUserAvatarUrl(user, 32),
+    name: RelationshipStore.getRelationship(user.id)?.nickname || user.global_name || user.username || "",
+});
 
 const reactions = new Map<string, Reaction>();
 let queue: Reaction[] = [];
@@ -72,7 +82,7 @@ function show(reaction: Reaction): void {
     }
     const { reactorLimit } = settings.store;
     if (reactorLimit && users.length > reactorLimit) users = [];
-    setReactors?.(reaction.messageId, reaction.emoji, reaction.burst, users.map(([id, avatar]) => ({ id, avatar })), settings.store.clickableAvatars);
+    setReactors?.(reaction.messageId, reaction.emoji, reaction.burst, users.map(([id, reactor]) => ({ id, ...reactor })), settings.store.clickableAvatars);
 }
 
 function showAll(): void {
@@ -103,7 +113,7 @@ async function fetchNext(): Promise<void> {
             query: { limit: 100, type: reaction.burst ? 1 : 0 },
         });
         if (Array.isArray(body)) {
-            reaction.users = new Map(body.map((user: any) => [user.id, getUserAvatarUrl(user, 32)]));
+            reaction.users = new Map(body.map((user: any) => [user.id, reactorOf(user)]));
             show(reaction);
         }
     } catch (error: any) {
@@ -160,8 +170,8 @@ definePlugin({
         MESSAGE_REACTION_ADD(data: any) {
             const reaction = reactions.get(keyOf(data.message_id, emojiOf(data.emoji), data.burst === true));
             if (!reaction?.users) return;
-            const user = data.member?.user ?? { id: data.user_id, avatar: equicord.stores.user(data.user_id)?.avatar };
-            reaction.users.set(data.user_id, getUserAvatarUrl(user, 32));
+            const user = data.member?.user ?? { ...equicord.stores.user(data.user_id), id: data.user_id };
+            reaction.users.set(data.user_id, reactorOf(user));
             show(reaction);
         },
         MESSAGE_REACTION_REMOVE(data: any) {
