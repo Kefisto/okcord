@@ -1510,7 +1510,13 @@ fn render_extension_node_at(
                 Some("link") => LINK,
                 _ => TEXT,
             };
-            g.text(text, size, weight, color)
+            let shown = g.text(text, size, weight, color);
+            match node["tooltip"].as_str().filter(|text| !text.is_empty()) {
+                Some(tooltip) if let Some(place) = next() => {
+                    g.child(shown, g.cover_button_owned(place, "", tooltip, 0, |_| {}))
+                }
+                _ => shown,
+            }
         }
         "notice" => {
             let text = node["text"].as_str().unwrap_or_default();

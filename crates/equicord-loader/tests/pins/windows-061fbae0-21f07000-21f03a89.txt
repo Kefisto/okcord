@@ -116,6 +116,7 @@ chat_pane_steps.close_editor = 0x619f518
 chat_pane_steps.report = 0x613dc89
 chat_pane_steps.report_id_offset = 0x2b8
 chat_pane_steps.set_reply = 0x656bb40
+chat_previews.name_offset = 0x78
 chat_previews.preview = 0x7dc7053
 chat_quick_reactions.count = 0xe87f44d
 chat_reactions.button = 0x7fc2f12

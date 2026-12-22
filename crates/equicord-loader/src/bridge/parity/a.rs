@@ -239,6 +239,29 @@ fn a_name_is_labelled_in_place_of_changing_the_message() {
 }
 
 #[test]
+fn the_name_above_a_reply_is_labelled_as_well() {
+    let mut rig = Rig::new();
+    log_in();
+    rig.with_natives("ShowMeYourName", "watchNames setNameLabel watchReplyNames setReplyName");
+    rig.pump();
+    assert_eq!(rig.last_call("ShowMeYourName", "watchReplyNames")[1], true);
+    let quoted = message(FIRST, OTHER, json!({ "guild_id": null }));
+    let reply = message(SECOND, SELF, json!({ "type": 19, "referenced_message": quoted }));
+    assert!(!matches!(
+        rig.before("MESSAGE_CREATE", &reply.to_string()),
+        Some(Verdict::Replace(_))
+    ));
+    let shown = json!({ "channelId": CHANNEL, "messageId": SECOND, "name": "Nick" });
+    rig.after("equicord:reply-name-shown", &shown.to_string());
+    assert_eq!(
+        rig.last_call("ShowMeYourName", "setReplyName"),
+        json!(["setReplyName", SECOND, "Nick", "Nick [1] (@nobody)"])
+    );
+    rig.disable("ShowMeYourName");
+    assert_eq!(rig.last_call("ShowMeYourName", "watchReplyNames")[1], false);
+}
+
+#[test]
 fn the_character_counter_hides_the_nitro_offer_while_it_runs() {
     let mut rig = Rig::new();
     log_in();

@@ -166,7 +166,7 @@ declare namespace Equicord {
         | { type: "plugin_card"; name: string; isNew?: boolean; }
         | { type: "plugin_settings"; name: string; }
         | { type: "checkbox"; label: string; value: boolean; action: string; }
-        | { type: "text"; text: string; size?: number; weight?: number; color?: "text" | "muted" | "danger" | "positive" | "brand" | "link" | "warn" | string; width?: number; flexGrow?: number; }
+        | { type: "text"; text: string; size?: number; weight?: number; color?: "text" | "muted" | "danger" | "positive" | "brand" | "link" | "warn" | string; width?: number; flexGrow?: number; /** On messages, members and profiles. */ tooltip?: string; }
         | { type: "dot"; color?: string; size?: number; }
         | { type: "badge"; text: string; color?: string; bg?: string; }
         | { type: "user_mention"; userId: string; name?: string; }
@@ -1020,6 +1020,11 @@ declare namespace Equicord {
         watchReplies?(enabled: boolean): void;
         /** A short text at the end of the line that quotes the message a reply answers. */
         setReplyText?(messageId: string, text: string): void;
+        /** Sends "equicord:reply-name-shown" with { channelId, messageId, name } once for each name drawn in such a line, the
+         * name as Phoenix shows it and the ids of the reply. */
+        watchReplyNames?(enabled: boolean): void;
+        /** What to draw for a name of "equicord:reply-name-shown". */
+        setReplyName?(messageId: string, name: string, shown: string): void;
         /** Replaces `found` in the current channel's draft when it is still at `start`, a place in UTF-8 bytes. */
         replaceInDraft?(start: number, found: string, text: string): void;
         /** Sends "equicord:name-shown" with { guildId, userId, name, channelId, messageId } once for each name drawn in these
