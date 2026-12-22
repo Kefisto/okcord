@@ -2167,6 +2167,11 @@ fn text_codecs_and_base64_round_trip() {
                 r#"[atob("Zg=="), atob("Zm8"), atob(" Zm9v\n"), atob("//4=")]"#,
                 json!(["f", "fo", "foo", "\u{ff}\u{fe}"]),
             ),
+            // A picture, which has to be done within the time a plugin has.
+            (
+                r#"[btoa("\xff\x00\x10".repeat(1 << 20)).length, atob("/wAQ".repeat(1 << 20)) === "\xff\x00\x10".repeat(1 << 20)]"#,
+                json!([4 << 20, true]),
+            ),
             (r#"btoa("\u2713")"#, json!("InvalidCharacterError")),
             (r#"atob("Z")"#, json!("InvalidCharacterError")),
         ],

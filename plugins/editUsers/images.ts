@@ -10,7 +10,7 @@ export type ImageChanges = Partial<Record<ImageKind, string | null>>;
 
 const KINDS = ["avatar", "banner"] as const;
 const IMAGE_TYPES = ".png,.jpg,.jpeg,.gif,.webp";
-const DATA_URL = /^data:image\/(png|jpeg|gif|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
+const DATA_HEADER = /^data:image\/(png|jpeg|gif|webp);base64,/;
 const MOST_FILE_BYTES = 8 * 1024 * 1024;
 /** Phoenix copies the address of a picture whenever it draws it, so what it gets is no larger than what it shows. */
 const LIMITS = {
@@ -58,6 +58,23 @@ function toBase64(bytes: Uint8Array): string {
     let binary = "";
     for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
     return btoa(binary);
+}
+
+/** With pauses, as a plugin may only run for two seconds at a time. */
+async function fromBase64(base64: string): Promise<Uint8Array> {
+    if (base64.length > MOST_FILE_BYTES * 4 / 3 + 4) throw new ImageError("Images must be 8 MB or smaller.");
+    let binary: string;
+    try {
+        binary = atob(base64);
+    } catch {
+        throw new ImageError("The backup contains an invalid image URL.");
+    }
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+        if (i && i % 1_000_000 === 0) await new Promise<void>(resume => setTimeout(resume));
+        bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
 }
 
 /** Scales a picture down to what Phoenix shows. A GIF that stays too large keeps its first frame. */
@@ -115,9 +132,10 @@ export async function importImages(): Promise<number | null> {
         const images: ImageChanges = {};
         for (const kind of KINDS) {
             if (entry[kind] === undefined) continue;
-            const [, , base64] = DATA_URL.exec(String(entry[kind])) ?? [];
-            if (!base64) throw new ImageError("The backup contains an invalid image URL.");
-            images[kind] = await prepareImage(Uint8Array.from(atob(base64), char => char.charCodeAt(0)), kind);
+            const url = String(entry[kind]);
+            const header = DATA_HEADER.exec(url)?.[0];
+            if (!header) throw new ImageError("The backup contains an invalid image URL.");
+            images[kind] = await prepareImage(await fromBase64(url.slice(header.length)), kind);
         }
         if (!images.avatar && !images.banner) throw new ImageError("Each backup entry must contain an avatar or banner.");
         read.set(userId, images);
