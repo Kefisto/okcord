@@ -797,7 +797,7 @@ fn default_home() -> PathBuf {
             return PathBuf::from(data).join("okcord");
         }
         let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
-        home.join(".local/share/equicord")
+        home.join(".local/share/okcord")
     }
 }
 

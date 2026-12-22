@@ -90,7 +90,7 @@ Phoenix draws with GPUI, so the settings pages are GPUI elements built by callin
 
 ## Files on disk
 
-The loader keeps everything in one folder: `%LOCALAPPDATA%\Equicord` on Windows, `$XDG_DATA_HOME/equicord` or `~/.local/share/equicord` on Linux and macOS. `EQUICORD_HOME` overrides it, which is how the tests get a folder of their own.
+The loader keeps everything in one folder: `%LOCALAPPDATA%\Okcord` on Windows, `$XDG_DATA_HOME/okcord` or `~/.local/share/okcord` on Linux and macOS. `EQUICORD_HOME` overrides it, which is how the tests get a folder of their own.
 
 | Path | What |
 |---|---|
