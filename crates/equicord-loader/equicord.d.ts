@@ -359,7 +359,8 @@ declare namespace Equicord {
          * "equicord:channel-select" is sent with { channelId: string, guildId: string | null } when Phoenix opens a channel.
          * "equicord:open-url" is sent with { url: string } before Phoenix hands an address to the system. A before handler
          * can return { url } with another address, or false to keep it closed. Addresses from openExternal are not sent.
-         * "equicord:messages-loaded" is sent with { channelId: string } when a page of a channel's history lands. */
+         * "equicord:messages-loaded" is sent with { channelId: string } when a page of a channel's history lands.
+         * "equicord:running-games" is sent with { count: number } when Phoenix sees a game start or end. x86-64 only. */
         gateway?: Record<string, Listener>;
         /** Runs before Discord sees the event. Keep it fast, it holds the event for at most 100 ms. */
         gatewayBefore?: Record<string, Interceptor>;
@@ -934,6 +935,14 @@ declare namespace Equicord {
         setLocalActivity?(id: string, activity: Record<string, any> | null): boolean;
         /** Rounds relative times like "3 days ago" down instead of to the nearest unit. */
         setRelativeTimeFloor?(enabled: boolean): boolean;
+        /** A short text in front of the channel's name in the panel of the call you are in, null for none. Clear yours in
+         * stop(). x86-64 only. */
+        setVoicePanelPrefix?(text: string | null): boolean;
+        /** Answers for one of Discord's experiments by its id, such as "2026-11-media-picture-in-picture", with a variant or
+         * with null for Discord's own answer. Nothing about it is reported. Clear yours in stop(). Windows x64 only. */
+        setExperiment?(id: string, variant: number | null): boolean;
+        /** How many games Phoenix sees running, without hidden ones and launchers. Null until it has looked. x86-64 only. */
+        runningGames?(): number | null;
         /** Your own self mute and self deafen settings, null before Phoenix has a voice client. `equicord.gateway.on`
          * gets `equicord:self-voice-state` with the same object when either changes. */
         selfVoiceState?(): { mute: boolean; deaf: boolean } | null;

@@ -101,6 +101,11 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
 - Channel events
   - equicord:channel-select for sidebar, DM list and quick switcher opens, and equicord:messages-loaded for the first and older pages of a channel
 
+- Games, calls and experiments
+  - equicord:running-games when a detected game starts and ends, with activity sharing on and off
+  - the CallTimer prefix in the voice panel, with short and long channel names
+  - setExperiment with Phoenix's own voice message recorder and Sticky media playback
+
 - Wheel events
   - equicord:wheel from a mouse wheel, a horizontal wheel and a touchpad on Windows and Linux x64, and its signs
 

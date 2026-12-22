@@ -24,6 +24,8 @@ pub mod open_profile;
 pub(crate) mod overlay;
 pub mod profile_sections;
 pub mod relative_time;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+pub mod running_games;
 pub mod self_video;
 pub mod self_voice;
 pub mod server_list;
@@ -36,4 +38,6 @@ pub mod streamer_mode;
 pub(crate) mod surface_classes;
 pub mod user_area;
 pub mod user_settings;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+pub mod voice_panel;
 pub(crate) mod voice_recorder;

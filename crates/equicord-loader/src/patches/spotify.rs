@@ -1,6 +1,7 @@
 // Phoenix pauses Spotify after 30 seconds of talking in a voice channel, and its presence builder leaves the Spotify
 // activity out while you are idle. SpotifyCrack turns either off. Adapted from PhoeCord's locate/spotify.rs
-// (GPL-3.0-or-later).
+// (GPL-3.0-or-later). It also has the account sync take every Spotify account for a Premium one, which is what
+// listening along asks for.
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8,7 +9,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use iced_x86::{Instruction, Mnemonic, OpKind, Register};
 
-use super::locate::{functions_referencing, x86_body, x86_code, x86_entry};
+use super::locate::{functions_referencing, x86_body, x86_code, x86_entry, x86_has_immediate};
 use crate::api::settings_model;
 use crate::utils::arguments::{self, Abi};
 use crate::utils::hook::Hook;
@@ -16,6 +17,11 @@ use crate::utils::image::{Callees, Image};
 
 static AUTO_PAUSE: AtomicUsize = AtomicUsize::new(0);
 static IDLE_TEST: OnceLock<Option<usize>> = OnceLock::new();
+
+// `premium` is compared as two overlapping words.
+const PREMIUM: [u64; 2] = [u32::from_le_bytes(*b"prem") as u64, u32::from_le_bytes(*b"mium") as u64];
+
+const MOST_PREMIUM_TESTS: usize = 8;
 
 const CALLS_TO_BUILDER: usize = 4;
 const LARGEST_ON_THE_WAY: usize = 0x800;
@@ -218,6 +224,80 @@ fn locate_idle_test(image: &Image) -> Result<usize, String> {
     }
 }
 
+/// `sete r8` with one of the first four registers, by its number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct PremiumTest {
+    site: usize,
+    register: u8,
+}
+
+// The account sync and the Listen Along buttons read `product` from Spotify's profile and keep whether it is `premium`.
+// Both words of the text are in the functions that got this code of ops-spotify, and the `sete` after them is the answer.
+fn locate_premium_tests(image: &Image) -> Result<Vec<PremiumTest>, String> {
+    if image.arm64 {
+        return Err("arm64 is not supported yet".to_owned());
+    }
+    let mut tests = BTreeSet::new();
+    for (start, end) in image.functions_in_file(b"ops-spotify/src/spotify.rs") {
+        let code = x86_code(image, start, end);
+        for (at, pair) in code.windows(3).enumerate() {
+            if !x86_has_immediate(&pair[0], PREMIUM[0]) || !x86_has_immediate(&pair[2], PREMIUM[1]) {
+                continue;
+            }
+            let Some(answer) = code[at..].iter().take(8).find(|ins| ins.mnemonic() == Mnemonic::Sete) else {
+                continue;
+            };
+            let register = match answer.op0_register() {
+                Register::AL => 0,
+                Register::CL => 1,
+                Register::DL => 2,
+                Register::BL => 3,
+                _ => continue,
+            };
+            if answer.len() == 3 {
+                tests.insert(PremiumTest {
+                    site: answer.ip() as usize,
+                    register,
+                });
+            }
+        }
+    }
+    if tests.is_empty() || tests.len() > MOST_PREMIUM_TESTS {
+        return Err(format!("the Premium test was found {} times", tests.len()));
+    }
+    Ok(tests.into_iter().collect())
+}
+
+// Spotify is asked once per connection, so on a start this goes in before Phoenix runs.
+fn apply_premium_tests(image: &Image) -> Result<Option<usize>, String> {
+    static WRITTEN: Mutex<Vec<PremiumTest>> = Mutex::new(Vec::new());
+    let mut written = WRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let unlock = settings_model::get_or("plugins.SpotifyCrack.enabled", false);
+    if unlock == !written.is_empty() {
+        return Ok(unlock.then_some(written.len()));
+    }
+    let tests = if unlock {
+        locate_premium_tests(image)?
+    } else {
+        std::mem::take(&mut *written)
+    };
+    for &PremiumTest { site, register } in &tests {
+        // ASM: mov r8, 1; nop
+        let always = [0xB0 + register, 0x01, 0x90];
+        // ASM: sete r8
+        let test = [0x0F, 0x94, 0xC0 + register];
+        // SAFETY: the site is the three byte `sete r8` the locator matched, and both have the same register.
+        if !unsafe { image.write(site, if unlock { &always } else { &test }) } {
+            return Err(format!("could not write {site:#x}"));
+        }
+    }
+    let count = tests.len();
+    if unlock {
+        *written = tests;
+    }
+    Ok(unlock.then_some(count))
+}
+
 extern "C-unwind" fn auto_pause_detour(player: usize) {
     if settings_model::get_or("plugins.SpotifyCrack.enabled", false)
         && settings_model::get_or("plugins.SpotifyCrack.noSpotifyAutoPause", true)
@@ -269,6 +349,16 @@ fn setting_changed(key: &str) {
     if key == "plugins.SpotifyCrack.enabled" || key == "plugins.SpotifyCrack.keepSpotifyActivityOnIdle" {
         std::thread::spawn(apply_idle_test);
     }
+    if key == "plugins.SpotifyCrack.enabled" {
+        std::thread::spawn(|| {
+            let applied = Image::host()
+                .ok_or("host image not found".to_owned())
+                .and_then(|image| apply_premium_tests(&image));
+            if let Err(error) = applied {
+                crate::log(&format!("SpotifyCrack: listen along {error}"));
+            }
+        });
+    }
 }
 
 pub fn install(image: &Image) -> String {
@@ -280,10 +370,16 @@ pub fn install(image: &Image) -> String {
     });
     settings_model::on_change(setting_changed);
     std::thread::spawn(apply_idle_test);
-    match pause {
-        Ok(target) => format!("SpotifyCrack: hooked the auto pause at {:#x}", target - image.base),
-        Err(error) => format!("SpotifyCrack: auto pause {error}"),
-    }
+    let pause = match pause {
+        Ok(target) => format!("hooked the auto pause at {:#x}", target - image.base),
+        Err(error) => format!("auto pause {error}"),
+    };
+    let premium = match apply_premium_tests(image) {
+        Ok(Some(tests)) => format!("opened listen along at {tests} places"),
+        Ok(None) => "listen along left alone".to_owned(),
+        Err(error) => format!("listen along {error}"),
+    };
+    format!("SpotifyCrack: {pause}, {premium}")
 }
 
 #[cfg(test)]
@@ -299,6 +395,7 @@ mod tests {
             }
             let pause = super::locate_auto_pause(&image);
             let idle = super::locate_idle_test(&image);
+            let premium = super::locate_premium_tests(&image).unwrap_or_else(|error| panic!("{variable}: {error}"));
             if variable == "EQUICORD_TEST_PE" {
                 assert!(pause.is_ok() && idle.is_ok(), "{pause:?} {idle:?}");
             }
@@ -306,6 +403,10 @@ mod tests {
             let mut pins = crate::utils::pins::Pins::open(&image, "spotify");
             pins.pin("auto_pause", pause.ok().map(at));
             pins.pin("idle_test", idle.ok().map(at));
+            for (n, test) in premium.iter().enumerate() {
+                assert_eq!(image.read(test.site, 3), Some(&[0x0F, 0x94, 0xC0 + test.register][..]));
+                pins.pin(&format!("premium_test_{n}"), Some(at(test.site)));
+            }
         }
     }
 }
