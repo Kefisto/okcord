@@ -1,5 +1,6 @@
 //! The color of a member's highest colored role. Phoenix hands it over with every name it draws, so those are kept.
-//! Members it did not draw yet come from the roles the gateway sends along with their events.
+//! Members it did not draw yet come from the roles the gateway sends along with their events, and so do the avatars
+//! members have on one server only.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,6 +33,8 @@ struct Known {
     /// What Phoenix drew a member's name in, by guild and user.
     drawn: HashMap<(u64, u64), Option<[f32; 4]>>,
     members: HashMap<(u64, u64), Vec<u64>>,
+    /// The avatars members have on one server only.
+    avatars: HashMap<(u64, u64), String>,
     guilds: HashMap<u64, (Instant, HashMap<u64, Role>)>,
 }
 
@@ -112,6 +115,12 @@ impl Known {
         };
         if self.members.len() >= MOST_MEMBERS {
             self.members.clear();
+            self.avatars.clear();
+        }
+        match member["avatar"].as_str() {
+            Some(avatar) => _ = self.avatars.insert((guild, user), avatar.to_owned()),
+            None if member.get("avatar").is_some() => _ = self.avatars.remove(&(guild, user)),
+            None => {}
         }
         self.members
             .insert((guild, user), roles.iter().filter_map(id).collect());
@@ -175,6 +184,11 @@ pub(super) fn member_color(guild: u64, user: u64) -> Option<[f32; 4]> {
     })
 }
 
+/// The avatar a member has on this server only.
+pub(super) fn member_avatar(guild: u64, user: u64) -> Option<String> {
+    with(|known| known.avatars.get(&(guild, user)).cloned())
+}
+
 /// The color of a role itself.
 pub(super) fn role_color(guild: u64, role: u64) -> Option<[f32; 4]> {
     with(|known| {
@@ -229,11 +243,13 @@ mod tests {
         known.learn(
             "GUILD_MEMBER_LIST_UPDATE",
             &json!({ "guild_id": "5", "ops": [
-                { "op": "SYNC", "items": [{ "group": { "id": "10" } }, { "member": { "user": { "id": "7" }, "roles": ["10"] } }] },
+                { "op": "SYNC", "items": [{ "group": { "id": "10" } }, { "member": { "user": { "id": "7" }, "roles": ["10"], "avatar": "ab" } }] },
                 { "op": "UPDATE", "item": { "member": { "user": { "id": "8" }, "roles": [] } } },
             ] }),
         );
         assert_eq!(known.members[&(5, 7)], [10]);
         assert!(known.members[&(5, 8)].is_empty());
+        assert_eq!(known.avatars[&(5, 7)], "ab");
+        assert_eq!(known.avatars.len(), 1);
     }
 }
