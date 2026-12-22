@@ -1,11 +1,10 @@
-import { addMessageDecoration } from "@api/MessageDecorations";
+import { refreshMessageDecorations } from "@api/MessageDecorations";
 import { definePluginSettings, migratePluginSettings } from "@api/Settings";
 import { UserProfileStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
 const AUTO_MODERATION_ACTION = 24;
-const MAX_TRACKED = 500;
 
 const settings = definePluginSettings({
     pronounsFormat: {
@@ -26,7 +25,6 @@ const settings = definePluginSettings({
 let selfId: string | null = null;
 const cache = new Map<string, string>(); // userId -> global raw pronouns ("" = none)
 const guildPronouns = new Map<string, string>(); // `${guildId}:${userId}` -> guild profile pronouns
-const decorations = new Map<string, () => void>();
 
 function formatPronouns(raw: string): string {
     const cleaned = raw.trim().replace(/\n+/g, "");
@@ -50,8 +48,6 @@ definePlugin({
 
     stop() {
         selfId = null;
-        for (const dispose of decorations.values()) dispose();
-        decorations.clear();
         cache.clear();
         guildPronouns.clear();
     },
@@ -81,40 +77,33 @@ definePlugin({
         },
         MESSAGE_CREATE(msg: Record<string, any>) {
             const uid = msg?.author?.id;
-            if (typeof msg?.id !== "string" || typeof uid !== "string" || msg.author?.bot || msg.author?.system || msg.type === AUTO_MODERATION_ACTION) return;
-            const currentSelfId = selfId ?? UserStore.getCurrentUser()?.id ?? null;
-            if (!settings.store.showSelf && uid === currentSelfId) return;
-
-            const guildId = typeof msg.guild_id === "string" ? msg.guild_id : undefined;
-            const memberPronouns = typeof msg.member?.pronouns === "string" ? msg.member.pronouns.trim() : "";
-            if (guildId && memberPronouns) {
-                guildPronouns.set(`${guildId}:${uid}`, memberPronouns);
-            }
-            const authorPronouns = typeof msg.author?.pronouns === "string" ? msg.author.pronouns.trim() : "";
-            if (authorPronouns) {
-                cache.set(uid, authorPronouns);
-            }
-
-            const guildScoped = UserProfileStore.getGuildMemberProfile(uid, guildId)?.pronouns || memberPronouns || (guildId ? guildPronouns.get(`${guildId}:${uid}`) : undefined);
-            const raw = guildScoped || UserProfileStore.getUserProfile(uid)?.pronouns || cache.get(uid);
-            if (!raw) return;
-            const formatted = formatPronouns(raw);
-            if (!formatted) return;
-
-            if (decorations.size >= MAX_TRACKED) {
-                const oldest = decorations.keys().next().value;
-                if (oldest !== undefined) {
-                    decorations.get(oldest)?.();
-                    decorations.delete(oldest);
-                }
-            }
-            decorations.get(msg.id)?.();
-            decorations.set(msg.id, addMessageDecoration(`user-messages-pronouns-${msg.id}`, {
-                label: formatted,
-                color: "muted",
-                messageId: msg.id,
-                channelId: typeof msg.channel_id === "string" ? msg.channel_id : undefined,
-            }, msg.id));
+            if (typeof uid !== "string") return;
+            const member = typeof msg.member?.pronouns === "string" ? msg.member.pronouns.trim() : "";
+            if (typeof msg.guild_id === "string" && member) guildPronouns.set(`${msg.guild_id}:${uid}`, member);
+            const global = typeof msg.author.pronouns === "string" ? msg.author.pronouns.trim() : "";
+            if (global) cache.set(uid, global);
         },
+    },
+
+    onProfileResponse(profile, url) {
+        const uid = profile.user?.id;
+        if (typeof uid !== "string") return;
+        if (typeof profile.user_profile?.pronouns === "string") cache.set(uid, profile.user_profile.pronouns.trim());
+        const guildId = /[?&]guild_id=(\d+)/.exec(url)?.[1];
+        const member = profile.guild_member_profile?.pronouns;
+        if (guildId && typeof member === "string") guildPronouns.set(`${guildId}:${uid}`, member.trim());
+        setTimeout(() => refreshMessageDecorations(uid), 0);
+    },
+
+    renderMessageDecoration({ message, channel }) {
+        const { author } = message;
+        if (!author?.id || author.bot || author.system || message.type === AUTO_MODERATION_ACTION) return null;
+        if (!settings.store.showSelf && author.id === (selfId ?? UserStore.getCurrentUser()?.id)) return null;
+        const guildId = message.guild_id ?? channel?.guild_id;
+        const raw = (guildId && (UserProfileStore.getGuildMemberProfile(author.id, guildId)?.pronouns || guildPronouns.get(`${guildId}:${author.id}`)))
+            || UserProfileStore.getUserProfile(author.id)?.pronouns
+            || cache.get(author.id);
+        const text = raw && formatPronouns(raw);
+        return text ? { type: "text", text: `\u2022 ${text}`, size: 12, color: "muted" } : null;
     },
 });

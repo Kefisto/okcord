@@ -1,6 +1,7 @@
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, GuildStore, MessageStore } from "@api/Stores";
+import { ChannelStore, GuildStore, MessageStore, UserStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { asksBeforeReply } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -170,7 +171,23 @@ definePlugin({
         },
     },
 
+    gatewayBefore: {
+        "equicord:reply-before"(reply: { messageId: string; authorId: string | null; guildId: string | null; mention: boolean; toggle: boolean; }) {
+            const authorId = reply.authorId ?? msgAuthors.get(reply.messageId)?.authorId;
+            if (!authorId || authorId === UserStore.getCurrentUser()?.id) return;
+            const exempt = shouldMention(authorId, reply.guildId ?? undefined);
+            const shift = !reply.mention;
+            return {
+                ...reply,
+                mention: settings.store.inverseShiftReply ? shift !== exempt : !shift && exempt,
+                toggle: reply.toggle || settings.store.dmMentionToggle && !reply.guildId,
+            };
+        },
+    },
+
+    // Only where Phoenix's reply could not be asked about: there the reply bar shows what is sent.
     onBeforeRestRequest(req) {
+        if (asksBeforeReply) return;
         if (req.method !== "POST" || !req.body || typeof req.body !== "object") return;
         const urlMatch = /^\/channels\/(\d+)\/messages(?:\?|$)/.exec(req.url);
         if (!urlMatch) return;

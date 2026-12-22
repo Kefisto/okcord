@@ -3,7 +3,19 @@ import { dismissNotice, getCurrentNotice, listNotices, showNotice } from "@api/N
 import { definePluginSettings } from "@api/Settings";
 import { PresenceStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { setIdleTimeout } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
+
+/** The longest time the native setting takes, about 49 days. */
+const NEVER_MS = 0xffffffff;
+
+/** Whether Phoenix itself waits for the set time, so its presence only goes idle then. */
+let nativeTimeout = false;
+
+function applyTimeout(): void {
+    const minutes = Number(settings.store.idleTimeout ?? 10);
+    nativeTimeout = setIdleTimeout?.(minutes > 0 ? minutes * 60_000 : NEVER_MS) ?? false;
+}
 
 const settings = definePluginSettings({
     idleTimeout: {
@@ -12,7 +24,7 @@ const settings = definePluginSettings({
         markers: [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60],
         stickToMarkers: false,
         default: 10,
-        restartNeeded: true,
+        onChange: applyTimeout,
     },
     remainInIdle: {
         description: "When you come back to Discord, remain idle until you confirm you want to go online",
@@ -67,9 +79,12 @@ definePlugin({
         manualOnlineConfirmed = false;
         idleSince = null;
         remainNoticeId = null;
+        applyTimeout();
     },
 
     stop() {
+        setIdleTimeout?.(null);
+        nativeTimeout = false;
         if (remainNoticeId) {
             dismissNotice(remainNoticeId);
             remainNoticeId = null;
@@ -84,7 +99,7 @@ definePlugin({
             const timeoutMinutes = Number(settings.store.idleTimeout ?? 10);
 
             // Auto-idle disabled (0): block automatic afk/idle transitions
-            if (timeoutMinutes === 0 && (d.afk === true || (d.status === "idle" && d.since != null))) {
+            if (!nativeTimeout && timeoutMinutes === 0 && (d.afk === true || (d.status === "idle" && d.since != null))) {
                 d.afk = false;
                 if (d.status === "idle") d.status = "online";
                 d.since = null;
@@ -92,10 +107,10 @@ definePlugin({
             }
 
             // Custom timeout > 0: track idle start and gate premature idle transitions
-            if (d.status === "idle" || d.afk === true) {
+            if (d.status === "idle" || (!nativeTimeout && d.afk === true)) {
                 const now = Date.now();
                 const thresholdMs = timeoutMinutes * 60_000;
-                if (d.since && typeof d.since === "number" && now - d.since < thresholdMs) {
+                if (!nativeTimeout && d.since && typeof d.since === "number" && now - d.since < thresholdMs) {
                     d.status = "online";
                     d.afk = false;
                     d.since = null;

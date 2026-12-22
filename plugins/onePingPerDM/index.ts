@@ -4,7 +4,11 @@ import { ChannelStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
-const SILENT_FLAG = 1 << 12;
+/** The sounds Phoenix plays for a new message, with a sound pack's prefix or without. */
+const MESSAGE_SOUND = /(?:^|_)message[123]$/;
+/** Phoenix plays the sound right after it takes the message. */
+const SOUND_WINDOW_MS = 1500;
+const FORCED_SOUND_DELAY_MS = 400;
 
 const settings = definePluginSettings({
     channelToAffect: {
@@ -43,6 +47,10 @@ const settings = definePluginSettings({
 let selfId: string | null = null;
 const dmTypes = new Map<string, number>(); // 1 = DM, 3 = Group DM
 const unreadDms = new Set<string>();
+let mutedAt = 0;
+let lastSoundAt = 0;
+let playingForced = false;
+let forcedTimer: number | undefined;
 
 function parseIgnored(): Set<string> {
     const out = new Set<string>();
@@ -55,7 +63,35 @@ function parseIgnored(): Set<string> {
 
 function playNotificationIfForced(): void {
     if (!settings.store.alwaysPlaySound) return;
-    playAudio("message1");
+    const asked = Date.now();
+    clearTimeout(forcedTimer);
+    forcedTimer = setTimeout(() => {
+        // Phoenix has played its own.
+        if (lastSoundAt >= asked) return;
+        playingForced = true;
+        try {
+            playAudio("message1");
+        } finally {
+            playingForced = false;
+        }
+    }, FORCED_SOUND_DELAY_MS);
+}
+
+function isNewer(a: unknown, b: unknown): boolean {
+    try {
+        return BigInt(String(a ?? 0)) > BigInt(String(b ?? 0));
+    } catch {
+        return false;
+    }
+}
+
+/** DMs that were unread before Discord started have had their ping already. */
+function seedUnread(channels: Record<string, any>[], readState: unknown): void {
+    const entries: Record<string, any>[] = Array.isArray(readState) ? readState : (readState as any)?.entries ?? [];
+    const read = new Map(entries.filter(entry => !entry?.read_state_type).map(entry => [String(entry?.id), entry?.last_message_id]));
+    for (const channel of channels) {
+        if (typeof channel?.id === "string" && read.has(channel.id) && isNewer(channel.last_message_id, read.get(channel.id))) unreadDms.add(channel.id);
+    }
 }
 
 function hydrateFromStores(): void {
@@ -85,10 +121,18 @@ definePlugin({
         selfId = null;
         dmTypes.clear();
         unreadDms.clear();
+        clearTimeout(forcedTimer);
+        mutedAt = lastSoundAt = 0;
+    },
+
+    audioProcessor(data) {
+        if (playingForced || !MESSAGE_SOUND.test(data.audio)) return;
+        lastSoundAt = Date.now();
+        if (lastSoundAt - mutedAt < SOUND_WINDOW_MS) data.volume = 0;
     },
 
     gateway: {
-        READY(data: { user?: { id?: string }; private_channels?: { id?: string; type?: number }[] }) {
+        READY(data: { user?: { id?: string }; private_channels?: { id?: string; type?: number }[]; read_state?: unknown }) {
             if (typeof data?.user?.id === "string") selfId = data.user.id;
             dmTypes.clear();
             unreadDms.clear();
@@ -98,6 +142,7 @@ definePlugin({
                         dmTypes.set(ch.id, ch.type);
                     }
                 }
+                seedUnread(data.private_channels, data.read_state);
             }
         },
         CHANNEL_CREATE(ch: { id?: string; type?: number }) {
@@ -124,6 +169,7 @@ definePlugin({
     gatewayBefore: {
         MESSAGE_CREATE(msg: Record<string, any>) {
             if (!msg?.channel_id || !msg?.author?.id) return;
+            mutedAt = 0;
             const currentUserId = selfId ?? (typeof UserStore.getCurrentUser()?.id === "string" ? String(UserStore.getCurrentUser()!.id) : null);
             if (currentUserId && msg.author.id === currentUserId) {
                 unreadDms.delete(msg.channel_id);
@@ -152,9 +198,9 @@ definePlugin({
             }
 
             if (unreadDms.has(msg.channel_id)) {
-                // Suppress repeat audio pings on subsequent unread DM messages.
-                msg.flags = (Number(msg.flags) || 0) | SILENT_FLAG;
-                return msg;
+                // The notification stays, only its sound is dropped.
+                mutedAt = Date.now();
+                return;
             }
             unreadDms.add(msg.channel_id);
             playNotificationIfForced();

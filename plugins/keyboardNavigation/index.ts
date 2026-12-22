@@ -125,9 +125,9 @@ function onKeyDown(event: KeyboardEvent) {
         } else {
             modal?.close();
             if (label === "Restart Client") relaunch?.();
-            if (label === "Open in Github") openExternal?.("https://github.com/Equicord/Equicord-2");
+            if (label === "Open in Github") openExternal?.("https://github.com/Kefisto/okcord");
             if (label === "Copy Git Info") {
-                copyToClipboard?.(`gitHash: ${getDebugInfo?.().gitHash.slice(0, 7)}\ngitRemote: Equicord/Equicord-2`);
+                copyToClipboard?.(`gitHash: ${getDebugInfo?.().gitHash.slice(0, 7)}\ngitRemote: Kefisto/okcord`);
                 showToast?.("Copied git info to clipboard!", "success");
             }
             return;

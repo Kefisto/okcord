@@ -1,10 +1,11 @@
 import { findGroupChildrenByChildId } from "@api/ContextMenu";
 import * as DataStore from "@api/DataStore";
-import { definePluginSettings, migratePluginSetting } from "@api/Settings";
-import { RelationshipStore, UserStore } from "@api/Stores";
+import { definePluginSettings, migratePluginSetting, SettingsStore } from "@api/Settings";
+import { MessageStore, RelationshipStore, StreamerModeStore, UserStore } from "@api/Stores";
 import { getLegacyUserSetting } from "@api/UserSettings";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { openModal } from "@utils/modal";
+import { setNameLabel, watchNames } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const CUSTOM_NICKNAMES_KEY = "SMYNCustomNicknames";
@@ -254,7 +255,7 @@ function resolveAuthorNameParts(
     isWebhook = false,
 ): RenderedPart[] | null {
     if (!author || typeof author.username !== "string") return null;
-    const streamerMode = Boolean(getLegacyUserSetting("streamer_mode", false));
+    const streamerMode = StreamerModeStore.enabled || Boolean(getLegacyUserSetting("streamer_mode", false));
     const userId = String(author.id ?? "");
     const isBot = Boolean(author.bot);
     const hasBotDisc = isBot && author.discriminator && !isNaN(Number(author.discriminator)) && Number(author.discriminator) !== 0;
@@ -374,7 +375,7 @@ function rewriteMessageNames(msg: Record<string, any>): boolean {
     const isWebhook = Boolean(msg.webhook_id && !msg.interaction);
     let changed = false;
 
-    if (settings.store.messages && msg.author) {
+    if (!watchNames && settings.store.messages && msg.author) {
         const nick = typeof msg.member?.nick === "string" ? msg.member.nick : null;
         const formatted = formatAuthorName(msg.author, nick, inGuild, isWebhook);
         if (formatted) {
@@ -408,7 +409,7 @@ function rewriteMessageNames(msg: Record<string, any>): boolean {
         }
     }
 
-    if (settings.store.mentions && Array.isArray(msg.mentions)) {
+    if (!watchNames && settings.store.mentions && Array.isArray(msg.mentions)) {
         for (const m of msg.mentions) {
             if (!m || typeof m !== "object" || typeof m.username !== "string") continue;
             const mNick = typeof m.member?.nick === "string" ? m.member.nick : null;
@@ -427,6 +428,56 @@ function rewriteMessageNames(msg: Record<string, any>): boolean {
     }
 
     return changed;
+}
+
+const COLOR_SETTINGS: Record<string, "customNameColor" | "friendNameColor" | "nicknameColor" | "displayNameColor" | "usernameColor"> = {
+    custom: "customNameColor",
+    friend: "friendNameColor",
+    nick: "nicknameColor",
+    display: "displayNameColor",
+    user: "usernameColor",
+};
+
+function colorOf(type: string): { color?: string; brightness?: number; } {
+    const color = settings.store[COLOR_SETTINGS[type]]?.trim() ?? "";
+    if (!color.toLowerCase().startsWith("role")) return { color };
+    return { brightness: parseInt(ROLE_COLOR_PATTERN.exec(color)?.[1] ?? "0", 10) || 0 };
+}
+
+interface ShownName {
+    guildId: string | null;
+    userId: string;
+    /** As Phoenix shows it. */
+    name: string;
+    channelId: string | null;
+    messageId: string | null;
+}
+
+function labelName({ guildId, userId, name, channelId, messageId }: ShownName): void {
+    const message = channelId && messageId ? MessageStore.getMessage(channelId, messageId) : undefined;
+    const written = message?.author?.id === userId;
+    const user = written ? message!.author : UserStore.getUser(userId);
+    if (!user) return;
+    const isWebhook = written && Boolean(message!.webhook_id && !message!.interaction);
+    const friend = RelationshipStore.getRelationship(userId)?.nickname;
+    // A name that is none of the user's own is the nickname in the server.
+    const known = [user.global_name, user.username, friend].includes(name);
+    const nick = guildId ? (written && message!.member?.nick) || (known ? null : name) : null;
+    const parts = resolveAuthorNameParts(user, nick, Boolean(guildId), isWebhook);
+    if (!parts) return;
+    const [first, ...rest] = parts;
+    const separator = settings.store.nameSeparator ?? " ";
+    setNameLabel?.(guildId, userId, name, {
+        name: first.name,
+        noAtSign: settings.store.hideDefaultAtSign,
+        rest: rest.map(part => ({ text: `${separator}${part.prefix}${part.name}${part.suffix}`, ...colorOf(part.type) })),
+    });
+}
+
+/** Also asks about every name again. */
+function watch(): void {
+    const { messages, mentions, memberList } = settings.store;
+    watchNames?.({ messages, mentions, memberList });
 }
 
 async function saveCustomNickname(userId: string, nickname: string): Promise<void> {
@@ -508,14 +559,20 @@ definePlugin({
         const saved = await DataStore.get<Record<string, string>>(CUSTOM_NICKNAMES_KEY);
         if (!running) return;
         customNicknames = saved && typeof saved === "object" ? { ...saved } : {};
+        SettingsStore.addPrefixChangeListener("plugins.ShowMeYourName", watch);
+        watch();
     },
 
     stop() {
+        SettingsStore.removePrefixChangeListener("plugins.ShowMeYourName", watch);
+        watchNames?.({});
         running = false;
         customNicknames = {};
     },
 
     gateway: {
+        "equicord:name-shown": labelName,
+        "equicord:streamer-mode": watch,
         RELATIONSHIP_UPDATE() {
             settings.store.triggerNameRerender = !settings.store.triggerNameRerender;
         },
@@ -529,13 +586,13 @@ definePlugin({
             if (rewriteMessageNames(msg)) return msg;
         },
         GUILD_MEMBER_ADD(member: Record<string, any>) {
-            if (settings.store.memberList && rewriteMemberPrimaryName(member, true)) return member;
+            if (!watchNames && settings.store.memberList && rewriteMemberPrimaryName(member, true)) return member;
         },
         GUILD_MEMBER_UPDATE(member: Record<string, any>) {
-            if (settings.store.memberList && rewriteMemberPrimaryName(member, true)) return member;
+            if (!watchNames && settings.store.memberList && rewriteMemberPrimaryName(member, true)) return member;
         },
         GUILD_MEMBERS_CHUNK(chunk: Record<string, any>) {
-            if (!settings.store.memberList || !Array.isArray(chunk?.members)) return;
+            if (watchNames || !settings.store.memberList || !Array.isArray(chunk?.members)) return;
             let changed = false;
             for (const m of chunk.members) {
                 if (rewriteMemberPrimaryName(m, true)) changed = true;

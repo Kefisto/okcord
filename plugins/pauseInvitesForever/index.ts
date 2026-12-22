@@ -1,33 +1,22 @@
 import { addContextMenuItem } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
-import { ChannelStore, GuildStore, PermissionStore } from "@api/Stores";
+import { GuildStore, PermissionStore } from "@api/Stores";
 import { Devs, PermissionsBits } from "@utils/constants";
 import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
-const channelToGuild = new Map<string, string>();
 const guildFeatures = new Map<string, string[]>();
 let removeMenu: (() => void) | null = null;
 
-function recordGuild(g: { id?: string; features?: unknown; channels?: { id?: string }[] }): void {
+function recordGuild(g: { id?: string; features?: unknown; }): void {
     if (typeof g?.id !== "string") return;
     if (Array.isArray(g.features)) {
         guildFeatures.set(g.id, g.features.map(String));
-    }
-    if (Array.isArray(g.channels)) {
-        for (const ch of g.channels) {
-            if (typeof ch?.id === "string") channelToGuild.set(ch.id, g.id);
-        }
     }
 }
 
 function hydrateFromStores(): void {
     for (const g of GuildStore.getGuilds()) recordGuild(g);
-    for (const ch of ChannelStore.getChannels()) {
-        if (typeof ch?.id === "string" && typeof ch?.guild_id === "string") {
-            channelToGuild.set(ch.id, ch.guild_id);
-        }
-    }
 }
 
 async function resolveGuildFeatures(guildId: string): Promise<string[]> {
@@ -78,8 +67,13 @@ definePlugin({
         hydrateFromStores();
         removeMenu = addContextMenuItem("guild-context", {
             id: "vc-pause-invites-forever",
-            label: "Pause / Resume Invites Forever",
+            label: "Pause Invites Indefinitely",
             icon: "icons/Pause.svg",
+            render: ({ guildId }) => {
+                const guild = guildId ? GuildStore.getGuild(guildId) : undefined;
+                if (!guild || !PermissionStore.can(PermissionsBits.MANAGE_ROLES, guild)) return null;
+                return guildFeatures.get(guild.id)?.includes("INVITES_DISABLED") ? { label: "Resume Invites" } : {};
+            },
             async onClick(event) {
                 const guildId = event.guildId;
                 if (!guildId || !PermissionStore.can(PermissionsBits.MANAGE_ROLES, GuildStore.getGuild(guildId))) return;
@@ -97,7 +91,6 @@ definePlugin({
     stop() {
         removeMenu?.();
         removeMenu = null;
-        channelToGuild.clear();
         guildFeatures.clear();
     },
 
@@ -116,17 +109,6 @@ definePlugin({
         GUILD_DELETE(g: { id?: string }) {
             if (typeof g?.id !== "string") return;
             guildFeatures.delete(g.id);
-            for (const [cid, gid] of channelToGuild) {
-                if (gid === g.id) channelToGuild.delete(cid);
-            }
-        },
-        CHANNEL_CREATE(ch: { id?: string; guild_id?: string }) {
-            if (typeof ch?.id === "string" && typeof ch?.guild_id === "string") {
-                channelToGuild.set(ch.id, ch.guild_id);
-            }
-        },
-        CHANNEL_DELETE(ch: { id?: string }) {
-            if (typeof ch?.id === "string") channelToGuild.delete(ch.id);
         },
     },
 });

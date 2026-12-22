@@ -1,16 +1,6 @@
-import { definePluginSettings } from "@api/Settings";
 import { UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
-import definePlugin, { OptionType } from "@utils/types";
-
-const settings = definePluginSettings({
-    toolbarDevMenu: {
-        type: OptionType.BOOLEAN,
-        description: "Change the Help (?) toolbar button (top right in chat) to Discord's developer menu",
-        default: false,
-        restartNeeded: true,
-    },
-});
+import definePlugin from "@utils/types";
 
 definePlugin({
     name: "Experiments",
@@ -19,7 +9,19 @@ definePlugin({
     authors: [Devs.Megu, Devs.Ven, Devs.Nickyux, Devs.BanTheNons, Devs.Nuckyz],
     isVencord: true,
     isModified: true,
-    settings,
+
+    settingsAboutComponent: () => ({
+        type: "stack",
+        gap: 8,
+        children: [
+            { type: "text", text: "Restart Discord after turning this on. Experiments and Developer Options then show in Discord's settings." },
+            { type: "text", text: "Tip: You can open Discord's DevTools via Ctrl + Shift + I." },
+            { type: "heading", title: "Hold on!!" },
+            { type: "text", text: "Experiments are unreleased Discord features. They might not work, or even break your client or get your account disabled." },
+            { type: "text", text: "Only use experiments if you know what you're doing. Okcord is not responsible for any damage caused by enabling experiments. If you don't know what an experiment does, ignore it. Do not ask us what experiments do either, we probably don't know." },
+            { type: "text", text: "You cannot use server-side features like checking the \"Send to Client\" box.", weight: 600 },
+        ],
+    }),
 
     gatewayBefore: {
         READY(data: Record<string, any>) {

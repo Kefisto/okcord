@@ -3,7 +3,6 @@ import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
 const MODERATE_MEMBERS = 1n << 40n;
-const MANAGE_GUILD = 1n << 5n;
 
 const settings = definePluginSettings({
     showTimeouts: {
@@ -29,7 +28,6 @@ const settings = definePluginSettings({
 function extraBits(): bigint {
     let extra = 0n;
     if (settings.store.showTimeouts || settings.store.showModView) extra |= MODERATE_MEMBERS;
-    if (settings.store.showInvitesPaused) extra |= MANAGE_GUILD;
     return extra;
 }
 

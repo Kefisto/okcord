@@ -16,6 +16,13 @@ interface SavedEmbedState {
     originals: Record<number, { title?: string; thumbUrl?: string; thumbProxy?: string }>;
 }
 
+// A page of history can hold 50 videos. A few are asked about at a time, the newest first.
+const MOST_REQUESTS = 3;
+const MOST_WAITING = 50;
+
+const queue: { videoId: string; channelId?: string; }[] = [];
+let running = 0;
+
 const cache = new Map<string, Branding>();
 const inFlight = new Map<string, Promise<Branding | null>>();
 const pendingMessages = new Map<string, Array<{ channelId: string; messageId: string }>>();
@@ -134,7 +141,7 @@ async function fetchBranding(videoId: string): Promise<Branding | null> {
                 entry.title = titleObj.title.replace(/(^|\s)>(\S)/g, "$1$2");
             }
             const thumbObj = data.thumbnails?.[0];
-            if (thumbObj?.votes >= 0 && typeof thumbObj.timestamp === "number") {
+            if (thumbObj?.votes >= 0 && !thumbObj.original && typeof thumbObj.timestamp === "number") {
                 entry.thumb = `https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=${videoId}&time=${thumbObj.timestamp}`;
             }
             if (cache.size >= 500) {
@@ -163,8 +170,29 @@ function prefetchBranding(videoId: string, channelId?: string, messageId?: strin
             pendingMessages.set(videoId, list);
         }
     }
-    if (cache.has(videoId) || inFlight.has(videoId)) return;
-    void fetchBranding(videoId);
+    if (cache.has(videoId) || inFlight.has(videoId) || queue.some(waiting => waiting.videoId === videoId)) return;
+    queue.push({ videoId, channelId });
+    if (queue.length > MOST_WAITING) pendingMessages.delete(queue.shift()!.videoId);
+    startRequests();
+}
+
+function startRequests(): void {
+    while (active && running < MOST_REQUESTS && queue.length) {
+        running++;
+        void fetchBranding(queue.pop()!.videoId).finally(() => {
+            running--;
+            startRequests();
+        });
+    }
+}
+
+function dropOtherChannels(open: string): void {
+    for (let i = queue.length - 1; i >= 0; i--) {
+        const { channelId, videoId } = queue[i];
+        if (!channelId || channelId === open) continue;
+        queue.splice(i, 1);
+        pendingMessages.delete(videoId);
+    }
 }
 
 async function toggleMessageDearrow(channelId: string, messageId: string): Promise<void> {
@@ -289,11 +317,19 @@ definePlugin({
         active = false;
         cache.clear();
         inFlight.clear();
+        queue.length = 0;
         pendingMessages.clear();
         toggledState.clear();
     },
 
+    rewriteHistory(message) {
+        if (applyDearrow(message)) return message;
+    },
+
     gateway: {
+        "equicord:channel-select"({ channelId }: { channelId: string; }) {
+            dropOtherChannels(channelId);
+        },
         "equicord:messages-loaded"({ channelId }: { channelId: string; }) {
             if (!settings.store.dearrowByDefault) return;
             for (const msg of MessageStore.getMessages(channelId)) {

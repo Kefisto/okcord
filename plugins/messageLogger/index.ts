@@ -1247,7 +1247,9 @@ definePlugin({
             if (mutated) return data;
         },
 
-        MESSAGE_DELETE(data: { id?: string; channel_id?: string; guild_id?: string }) {
+        MESSAGE_DELETE(data: { id?: string; channel_id?: string; guild_id?: string; __equicordHidden?: boolean }) {
+            // Hidden by another plugin, not deleted.
+            if (data?.__equicordHidden) return;
             if (!data || typeof data.id !== "string" || typeof data.channel_id !== "string") return;
             if (handleMessageDelete(data.channel_id, data.id, data.guild_id)) {
                 return false;

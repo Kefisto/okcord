@@ -1,7 +1,7 @@
 import { addChatBarButton, updateChatBarButton } from "@api/ChatButtons";
 import { ApplicationCommandInputType, ApplicationCommandOptionType, findOption, sendBotMessage } from "@api/Commands";
 import { findGroupChildrenByChildId } from "@api/ContextMenu";
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, migratePluginSetting } from "@api/Settings";
 import { ChannelStore, MessageStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { openModal } from "@utils/modal";
@@ -274,6 +274,12 @@ function syncSlots() {
     }
 }
 
+// Vencord's names.
+migratePluginSetting("SilentTyping", "enabledGlobally", "isEnabled");
+migratePluginSetting("SilentTyping", "chatIcon", "showIcon");
+migratePluginSetting("SilentTyping", "chatContextMenu", "contextMenu");
+migratePluginSetting("SilentTyping", "disabledLocations", "showTypingIn");
+
 definePlugin({
     name: "SilentTyping",
     description: "Hide that you are typing",
@@ -316,6 +322,26 @@ definePlugin({
         setSilentTyping?.(false);
     },
     commands: [
+        {
+            name: "silenttype",
+            description: "Toggle whether you're hiding that you're typing or not.",
+            inputType: ApplicationCommandInputType.BUILT_IN,
+            options: [
+                {
+                    name: "value",
+                    description: "Whether to hide or not that you're typing (default is toggle)",
+                    required: false,
+                    type: ApplicationCommandOptionType.BOOLEAN,
+                },
+            ],
+            execute(args, ctx) {
+                settings.store.enabledGlobally = !!findOption(args, "value", !settings.store.enabledGlobally);
+                refresh();
+                sendBotMessage(ctx.channel.id, {
+                    content: settings.store.enabledGlobally ? "Silent typing enabled!" : "Silent typing disabled!",
+                });
+            },
+        },
         {
             name: "silent-typing",
             description: "Hide your typing indicator from chat.",
@@ -381,7 +407,8 @@ definePlugin({
                     }
                 }
 
-                const booleans: [string, "hideMembersListTypingIndicators" | "hideDmListTypingIndicators" | "chatIcon" | "chatContextMenu" | "defaultHidden"][] = [
+                const booleans: [string, "hideChatBoxTypingIndicators" | "hideMembersListTypingIndicators" | "hideDmListTypingIndicators" | "chatIcon" | "chatContextMenu" | "defaultHidden"][] = [
+                    ["chat-bar-indicators", "hideChatBoxTypingIndicators"],
                     ["members-list-indicators", "hideMembersListTypingIndicators"],
                     ["dm-list-indicators", "hideDmListTypingIndicators"],
                     ["chat-icon", "chatIcon"],

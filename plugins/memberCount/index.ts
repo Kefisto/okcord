@@ -2,6 +2,7 @@ import { addMemberListItem, updateMemberListItem } from "@api/MemberList";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, GuildStore, PermissionStore, SelectedChannelStore, VoiceStateStore } from "@api/Stores";
 import { Devs, PermissionsBits } from "@utils/constants";
+import { setServerTooltipCounts } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -9,7 +10,7 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Show member count on the server tooltip",
         default: true,
-        restartNeeded: true,
+        onChange: () => syncTooltips(),
     },
     memberList: {
         type: OptionType.BOOLEAN,
@@ -31,6 +32,7 @@ const counts = new Map<string, { online?: number; total?: number }>();
 const guildSlotCleanups = new Map<string, () => void>();
 const cleanups: (() => void)[] = [];
 let hasMemberListSlot = false;
+let running = false;
 let activeGuildId: string | undefined;
 
 function resolveActiveGuildId(): string | undefined {
@@ -98,6 +100,23 @@ function buildGuildMemberListMeta(guildId: string): Omit<Equicord.UiSlotMeta, "o
     };
 }
 
+function syncTooltip(guildId: string): void {
+    if (!running || !settings.store.toolTip) return;
+    const { online, total } = getCounts(guildId);
+    setServerTooltipCounts?.(
+        guildId,
+        online === undefined ? null : `${formatCount(online)} Online`,
+        total === undefined ? null : `${formatCount(total)} Members`,
+    );
+}
+
+function syncTooltips(): void {
+    setServerTooltipCounts?.(null);
+    for (const guild of GuildStore.getGuilds()) {
+        if (typeof guild?.id === "string") syncTooltip(guild.id);
+    }
+}
+
 function syncGuildSlot(guildId: string): void {
     if (!hasMemberListSlot || !guildId) return;
     const slotId = `member-count-${guildId}`;
@@ -130,6 +149,7 @@ function clearGuildSlots(): void {
 }
 
 function refreshLabel(targetGuildId?: string): void {
+    if (targetGuildId) syncTooltip(targetGuildId);
     if (!hasMemberListSlot) return;
     if (targetGuildId) {
         syncGuildSlot(targetGuildId);
@@ -151,6 +171,7 @@ definePlugin({
     settings,
 
     start() {
+        running = true;
         if (settings.store.memberList) {
             hasMemberListSlot = true;
             for (const g of GuildStore.getGuilds()) {
@@ -165,9 +186,12 @@ definePlugin({
             const current = resolveActiveGuildId();
             if (current) syncGuildSlot(current);
         }
+        syncTooltips();
     },
 
     stop() {
+        running = false;
+        setServerTooltipCounts?.(null);
         clearGuildSlots();
         while (cleanups.length) cleanups.pop()?.();
         hasMemberListSlot = false;
@@ -194,6 +218,7 @@ definePlugin({
             }
             const current = resolveActiveGuildId();
             if (current) syncGuildSlot(current);
+            syncTooltips();
         },
         GUILD_CREATE(data) {
             const guildId = data?.id;
@@ -258,6 +283,7 @@ definePlugin({
             const guildId = typeof data?.id === "string" ? data.id : "";
             if (!guildId) return;
             counts.delete(guildId);
+            setServerTooltipCounts?.(guildId);
             removeGuildSlot(guildId);
             if (guildId === activeGuildId) {
                 activeGuildId = undefined;

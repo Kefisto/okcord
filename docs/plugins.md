@@ -64,6 +64,11 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | React to a gateway event after Discord handled it | `gateway` in the manifest, or `addGatewayListener` from `@api/Gateway` | `plugins/messageNotifier` |
 | Know when Phoenix notifies about a message, and open its channel | the `equicord:notification` event, `openChannel` from `@utils/native` | `plugins/autoJumpToMessage` |
 | Change or drop a gateway event before Discord sees it | `gatewayBefore`, or `addGatewayInterceptor` | `plugins/silentTyping` |
+| Change messages loaded from history, search, pins and mentions too | `rewriteHistory` next to `gatewayBefore.MESSAGE_CREATE` | `plugins/textReplace` |
+| Change a profile before Phoenix reads it | `onProfileResponse` | `plugins/noProfileThemes` |
+| Send a link somewhere else before Phoenix opens it | a `gatewayBefore` handler for `equicord:open-url` | `plugins/openInApp` |
+| Show another picture as a user's banner or avatar decoration | `setUserBanner` and `setAvatarDecoration` from `@utils/native` | `plugins/usrbg`, `plugins/decor` |
+| Run a script in Phoenix's YouTube and Spotify embeds, on Windows x64 | `setEmbedScript` from `@utils/native` | `plugins/fixSpotifyEmbeds` |
 | Watch, change or send outgoing gateway frames | `gatewaySend` and `gatewaySendBefore`, or `addGatewaySendListener`, `addGatewaySendInterceptor` and `sendGatewayPayload` | `plugins/gameActivityToggle` |
 | Rewrite or stop a message before it is sent or edited | `onBeforeMessageSend` and `onBeforeMessageEdit`, or `addMessagePreSendListener` and `addMessagePreEditListener` from `@api/MessageEvents` | `plugins/writeUpperCase` |
 | Rewrite or cancel a REST request before it is sent | `onBeforeRestRequest`, or `RestAPI.onBeforeRequest` | `plugins/anonymiseFileNames` |
@@ -75,7 +80,15 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Insert text at the cursor of the chat input, or replace the whole draft | `insertTextIntoChatInputBox` from `@utils/discord`, `equicord.composer.setDraft` | `plugins/quickMention` |
 | Read, watch or set streamer mode | `StreamerModeStore.enabled`, the `equicord:streamer-mode` event, `setStreamerMode` from `@utils/native` | `plugins/streamerModeOnStream` |
 | Round relative times like "3 days ago" down instead of to the nearest unit | `setRelativeTimeFloor` from `@utils/native` | `plugins/dontRoundMyTimestamps` |
+| Start a reply or an edit the way Phoenix does, or change the ping of a reply before it starts | `replyToMessage` and `editMessage` from `@utils/native`, a before handler of `equicord:reply-before` | `plugins/quickReply`, `plugins/noReplyMention` |
+| Watch the selection in the chat input, or replace a piece of the draft | the `equicord:draft-selection` event, `replaceInDraft` from `@utils/native` | `plugins/characterCounter`, `plugins/noMaskedUrlPaste` |
+| Draw another text for a name in chat, mentions and member lists | `watchNames` and `setNameLabel` from `@utils/native` with the `equicord:name-shown` event | `plugins/showMeYourName` |
+| Add a short text to the line that quotes the message a reply answers | `watchReplies` and `setReplyText` from `@utils/native` | `plugins/replyTimestamp` |
+| Draw avatars in reaction buttons, on channel rows or in the typing line | `setReactors`, `setChannelTyping` and `setTypers` from `@utils/native` | `plugins/whoReacted`, `plugins/typingIndicator`, `plugins/typingTweaks` |
 | Show your own activity next to Phoenix's games, music and custom status | `setLocalActivity` from `@utils/native` | `plugins/richPresence` |
+| Show another avatar or banner for a user | `setUserAvatar` and `setUserBanner` from `@utils/native` | `plugins/editUsers` |
+| Load attached images in full size | `setAttachmentQuality` from `@utils/native` | `plugins/fixImagesQuality` |
+| Log in to a service with the user's Discord account | `openOAuth2Modal` from `@utils/discord`, which asks the user first | `plugins/reviewDB` |
 | Get a user Phoenix has cached | `getCachedUser` from `@api/Users` | `plugins/relationshipNotifier` |
 | Call Discord's API as the client does | `RestAPI` from `@api/RestAPI` | `plugins/relationshipNotifier` |
 | Show a message only you see, change a message in this client, or feed Phoenix an event | `sendBotMessage` from `@api/Commands`, `updateMessage` from `@api/MessageUpdater`, `dispatchGatewayEvent` from `@api/Gateway` | `plugins/betterPollDetails` |
@@ -122,6 +135,8 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Decode PNG, JPEG, WebP or GIF, render text, flip, rotate and composite RGBA layers and export PNG or looping GIF | `decode`, `text`, `canvas`, `encodePng` and `encodeGif` from `@api/Images` | `plugins/gifMaker` |
 | Let the user pick files and read their bytes | `pickFiles` from `@api/Files` | `plugins/customSounds` |
 | Save bytes or a zip to a file the user picks | `saveBytes` and `zipSync` from `@api/Files` | `plugins/downloadAllAttachments` |
+| Put files into the message box | `attachFiles` from `@api/Files` | `plugins/petpet` |
+| Send files with a message, or in a form | `uploadFiles` from `@utils/upload`, or `form` in a `RestAPI` request | `plugins/voiceMessages`, `plugins/expressionManager` |
 | Talk to a desktop app on localhost | `connectWs` and `sendUdp` from `@api/LocalSocket` | `plugins/musicControls` |
 | Show a built-in settings tab | `settingsTab` with `render()` and optional `onAction(action, value)`. On Windows, `equicord.openSettingsTab()` opens the tab content in a modal from the toolbox. Call `equicord.refreshSettingsTab()` after async updates. Only IconViewer, ThemeLibrary and the native StartupTimings page have sidebar slots. | `plugins/iconViewer`, `plugins/themeLibrary` |
 | Ask to join a server by invite code | `openInviteModal` from `@utils/discord` | `plugins/globalBadges` |

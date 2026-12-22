@@ -242,6 +242,11 @@ definePlugin({
         },
     },
 
+    rewriteHistory(message: Record<string, any>) {
+        cacheMessageAuthor(message.id, message.author?.id);
+        if (shouldHideMessage(message, false)) return false;
+    },
+
     gatewayBefore: {
         MESSAGE_CREATE(data: Record<string, any>) {
             if (!data) return;

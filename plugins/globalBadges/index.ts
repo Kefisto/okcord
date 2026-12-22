@@ -29,7 +29,7 @@ const SERVICE_MAP: Record<string, string> = {
     revenge: "Revenge",
     record: "ReCord",
     vencord: "Vencord",
-    equicord: "Equicord",
+    equicord: "Okcord",
 };
 
 const BADGE_OPTIONS = [

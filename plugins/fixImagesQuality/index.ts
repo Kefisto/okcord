@@ -1,5 +1,6 @@
 import { definePluginSettings } from "@api/Settings";
 import { Devs } from "@utils/constants";
+import { setAttachmentQuality } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -7,8 +8,15 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Also load the original image in Chat. WARNING: Animated images will always animate and may cause lag.",
         default: false,
+        onChange: applyQuality,
     },
 });
+
+let running = false;
+
+function applyQuality() {
+    setAttachmentQuality?.(!running ? null : settings.store.originalImagesInChat ? "original" : "full");
+}
 
 const PIXEL_LIMIT = 2000 * 1200;
 
@@ -46,7 +54,8 @@ function upgradeImageUrl(rawUrl: unknown, width?: number, height?: number): stri
 }
 
 function upgradeMessage(msg: Record<string, any>): boolean {
-    if (!msg || typeof msg !== "object") return false;
+    // Phoenix's own URL builder is hooked, which also covers images it has already loaded.
+    if (setAttachmentQuality || !msg || typeof msg !== "object") return false;
     let changed = false;
     if (Array.isArray(msg.attachments)) {
         for (const att of msg.attachments) {
@@ -94,6 +103,26 @@ definePlugin({
     tags: ["Media", "Appearance"],
     settings,
 
+    settingsAboutComponent: () => ({
+        type: "stack",
+        gap: 4,
+        children: [
+            { type: "text", text: "By default, optimised but full resolution images are loaded.", weight: 600 },
+            { type: "text", text: "You can also load the original image in chat, but beware that animated images will always animate, regardless of if the App is focused, and that it may cause lag." },
+        ],
+    }),
+
+    start() {
+        running = true;
+        applyQuality();
+    },
+
+    stop() {
+        running = false;
+        applyQuality();
+    },
+
+    rewriteHistory: true,
     gatewayBefore: {
         MESSAGE_CREATE(data: Record<string, any>) {
             if (upgradeMessage(data)) return data;

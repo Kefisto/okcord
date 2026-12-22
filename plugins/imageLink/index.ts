@@ -36,6 +36,7 @@ definePlugin({
     isVencord: true,
     tags: ["Media", "Appearance"],
 
+    rewriteHistory: true,
     gatewayBefore: {
         MESSAGE_CREATE(msg: Record<string, any>) {
             return keepImageLinkVisible(msg, false);

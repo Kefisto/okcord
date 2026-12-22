@@ -1,4 +1,4 @@
-import { addMessageDecoration } from "@api/MessageDecorations";
+import { refreshMessageDecorations } from "@api/MessageDecorations";
 import { definePluginSettings } from "@api/Settings";
 import { GuildStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
@@ -21,10 +21,8 @@ const settings = definePluginSettings({
     },
 });
 
-const MAX_TRACKED = 500;
-
 const timeouts = new Map<string, number>(); // guildId:userId -> epoch ms
-const decorations = new Map<string, () => void>();
+let countdown: number | undefined;
 
 function recordMember(guildId: string, m: Record<string, any>): void {
     const uid = m?.user?.id ?? m?.user_id;
@@ -60,34 +58,16 @@ function formatRemaining(ms: number): string {
     return `${s}s`;
 }
 
-function enrichMessage(msg: Record<string, any>): void {
-    if (typeof msg?.id !== "string" || typeof msg?.guild_id !== "string" || typeof msg?.author?.id !== "string") return;
-    const key = `${msg.guild_id}:${msg.author.id}`;
-    if (msg.member && typeof msg.member === "object" && "communication_disabled_until" in msg.member) {
-        recordMember(msg.guild_id, { ...msg.member, user: msg.author });
+function recordAuthor(msg: Record<string, any>): void {
+    if (typeof msg?.guild_id !== "string" || typeof msg.author?.id !== "string") return;
+    if (msg.member && "communication_disabled_until" in msg.member) recordMember(msg.guild_id, { ...msg.member, user: msg.author });
+}
+
+function tick(): void {
+    for (const [key, until] of timeouts) {
+        if (until <= Date.now()) timeouts.delete(key);
+        refreshMessageDecorations(key.slice(key.indexOf(":") + 1));
     }
-    if (settings.store.displayStyle === DisplayStyle.Tooltip) return;
-    const until = timeouts.get(key);
-    if (!until) return;
-    const rem = until - Date.now();
-    if (rem <= 0) {
-        timeouts.delete(key);
-        return;
-    }
-    if (decorations.size >= MAX_TRACKED) {
-        const oldest = decorations.keys().next().value;
-        if (oldest !== undefined) {
-            decorations.get(oldest)?.();
-            decorations.delete(oldest);
-        }
-    }
-    decorations.get(msg.id)?.();
-    decorations.set(msg.id, addMessageDecoration(`show-timeout-duration-${msg.id}`, {
-        label: `${formatRemaining(rem)} timeout remaining`,
-        color: "danger",
-        messageId: msg.id,
-        channelId: typeof msg.channel_id === "string" ? msg.channel_id : undefined,
-    }, msg.id));
 }
 
 definePlugin({
@@ -100,11 +80,11 @@ definePlugin({
 
     start() {
         hydrateFromStores();
+        countdown = setInterval(tick, 1000);
     },
 
     stop() {
-        for (const dispose of decorations.values()) dispose();
-        decorations.clear();
+        clearInterval(countdown);
         timeouts.clear();
     },
 
@@ -158,7 +138,18 @@ definePlugin({
                 }
             }
         },
-        MESSAGE_CREATE: enrichMessage,
-        MESSAGE_UPDATE: enrichMessage,
+        MESSAGE_CREATE: recordAuthor,
+        MESSAGE_UPDATE: recordAuthor,
+    },
+
+    renderMessageDecoration({ message, channel }) {
+        const guildId = message.guild_id ?? channel?.guild_id;
+        const until = guildId && timeouts.get(`${guildId}:${message.author?.id}`);
+        const left = until ? until - Date.now() : 0;
+        if (left <= 0) return null;
+        const text = `${formatRemaining(left)} timeout remaining`;
+        return settings.store.displayStyle === DisplayStyle.Tooltip
+            ? { type: "info_icon", id: `timeout-${message.id}`, tooltip: text }
+            : { type: "text", text, size: 12, color: "danger" };
     },
 });

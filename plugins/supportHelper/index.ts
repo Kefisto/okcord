@@ -1,17 +1,21 @@
 import { isPluginEnabled, plugins } from "@api/PluginManager";
+import { showNotice } from "@api/Notices";
 import { RestAPI } from "@api/RestAPI";
 import { Settings } from "@api/Settings";
-import { UserStore } from "@api/Stores";
+import { ChannelStore, PermissionStore, RelationshipStore, UserStore } from "@api/Stores";
 import { getUserSettingLazy } from "@api/UserSettings";
-import { Devs, EquicordDevs } from "@utils/constants";
+import { Devs, EquicordDevs, PermissionsBits } from "@utils/constants";
 import { log } from "@utils/Logger";
 import { showAlert } from "@utils/modal";
-import { getDebugInfo } from "@utils/native";
+import { getDebugInfo, showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const GUILD_ID = "1173279886065029291";
 const ShowCurrentGame = getUserSettingLazy<boolean>("status", "showCurrentGame")!;
 const ShowEmbeds = getUserSettingLazy<boolean>("textAndImages", "renderEmbeds")!;
+const TWO_WEEKS = 12096e5;
+const warnedDms = new Set<string>();
+let warnedOutdated = false;
 const PLATFORM_NAMES: Record<string, string> = { windows: "Windows", linux: "Linux", macos: "MacOS" };
 
 function isAnyPluginDev(id: string | undefined) {
@@ -27,8 +31,9 @@ function generateDebugInfoMessage() {
     const hash = debug?.gitHash ?? "unknown";
 
     const info = {
-        Equicord: `v${debug?.equicordVersion ?? "unknown"} • [${hash.slice(0, 7)}](<https://github.com/Equicord/Equicord-2/commit/${hash}>)`,
-        Client: "Discord Phoenix",
+        Okcord: `v${debug?.equicordVersion ?? "unknown"} • [${hash.slice(0, 7)}](<https://github.com/Kefisto/okcord/commit/${hash}>)`
+            + (debug?.buildTimestamp ? ` - ${new Date(debug.buildTimestamp).toISOString().slice(0, 10)}` : ""),
+        Client: `${debug?.releaseChannel ?? "unknown"} ~ Discord Phoenix${debug?.clientVersion ? ` v${debug.clientVersion}` : ""}`,
         Platform: `${PLATFORM_NAMES[debug?.os ?? ""] ?? debug?.os ?? "Unknown"} (${debug?.arch ?? "unknown"})`,
     };
 
@@ -47,7 +52,9 @@ function generateDebugInfoMessage() {
     const commonIssues = {
         "Activity Sharing Disabled": ShowCurrentGame.getSetting() === false,
         "Link Embeds Disabled": ShowEmbeds.getSetting() === false,
+        "Okcord DevBuild": debug?.devBuild === true,
         "Has UserPlugins": !!debug?.userplugins.length,
+        "More than two weeks out of date": !!debug?.outdated && !!debug.buildTimestamp && debug.buildTimestamp < Date.now() - TWO_WEEKS,
         [`Potentially Problematic Plugins: ${potentiallyProblematicPlugins.join(", ")}\n${potentiallyProblematicPluginsNote}`]: potentiallyProblematicPlugins.length,
     };
 
@@ -141,6 +148,30 @@ function generatePluginList() {
     return content;
 }
 
+async function sendPluginList(channelId: string) {
+    const list = generatePluginList();
+    if (typeof list === "string") await RestAPI.post({ url: `/channels/${channelId}/messages`, body: { content: list } });
+    else await uploadPluginListFile(channelId, list.fileContent, list.filename);
+}
+
+function warnContributorDm(channel: Record<string, any>) {
+    const recipient = channel.recipient_ids?.[0] ?? channel.recipients?.[0]?.id;
+    if (channel.type !== 1 || !isAnyPluginDev(recipient) || isAnyPluginDev(UserStore.getCurrentUser()?.id)) return;
+    if (RelationshipStore.getRelationship(recipient)?.type === 1 || warnedDms.has(recipient)) return;
+    warnedDms.add(recipient);
+    showNotice("Please do not message plugin developers for help with Okcord, they do not work on it. Open an issue at github.com/Kefisto/okcord instead.", "OK");
+}
+
+function warnOutdated(channel: Record<string, any>) {
+    if (warnedOutdated || channel.guild_id !== GUILD_ID || !/support/i.test(channel.name ?? "")) return;
+    if (isAnyPluginDev(UserStore.getCurrentUser()?.id) || !getDebugInfo?.().outdated) return;
+    warnedOutdated = true;
+    showAlert(
+        "Hold on!",
+        "You are using an outdated version of Okcord! Chances are, your issue is already fixed.\n\nPlease first update in Settings, Updater before asking for support!",
+    );
+}
+
 definePlugin({
     name: "SupportHelper",
     required: true,
@@ -148,16 +179,48 @@ definePlugin({
     authors: [Devs.Ven],
     tags: ["Utility"],
 
+    renderMessageAccessory({ message, channel }) {
+        if (channel?.guild_id !== GUILD_ID || !/\/equicord-(?:debug|plugins)/.test(message.content ?? "")) return null;
+        if (!PermissionStore.can(PermissionsBits.SEND_MESSAGES, channel)) return null;
+        return {
+            type: "row",
+            gap: 8,
+            children: [
+                { type: "button", id: "eq-dbg", label: "Run /equicord-debug", variant: "secondary", size: "small", action: "debug" },
+                { type: "button", id: "eq-plg-list", label: "Run /equicord-plugins", variant: "secondary", size: "small", action: "plugins" },
+            ],
+        };
+    },
+
+    gateway: {
+        "equicord:channel-select"({ channelId }: { channelId: string; }) {
+            const channel = ChannelStore.getChannel(channelId);
+            if (!channel) return;
+            warnContributorDm(channel);
+            warnOutdated(channel);
+        },
+        "equicord:extension-click"({ slot, owner, action, channelId }: Equicord.UiClickEvent) {
+            if (slot !== "message_accessory" || owner !== "SupportHelper" || !channelId) return;
+            const sent = action === "debug"
+                ? RestAPI.post({ url: `/channels/${channelId}/messages`, body: { content: generateDebugInfoMessage() } })
+                : action === "plugins" ? sendPluginList(channelId) : undefined;
+            sent?.catch(e => {
+                log.error("Failed to send support info:", e);
+                showToast?.("Failed to send the message.", "danger");
+            });
+        },
+    },
+
     commands: [
         {
             name: "equicord-debug",
-            description: "Send Equicord debug info",
+            description: "Send Okcord debug info",
             predicate: canUseCommands,
             execute: () => ({ content: generateDebugInfoMessage() }),
         },
         {
             name: "equicord-plugins",
-            description: "Send Equicord plugin list",
+            description: "Send Okcord plugin list",
             predicate: canUseCommands,
             execute: async (_, ctx) => {
                 const pluginList = generatePluginList();

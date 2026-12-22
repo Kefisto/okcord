@@ -229,7 +229,7 @@ function onKeyDown(event: KeyboardEvent) {
     );
 
     if (relaunch) items.push({
-        id: "equicord.restart", section: "Equicord", label: "Restart Discord",
+        id: "equicord.restart", section: "Okcord", label: "Restart Discord",
         keywords: "restart reload refresh", run: relaunch,
     });
     items.push({
@@ -253,7 +253,7 @@ function onKeyDown(event: KeyboardEvent) {
 
     const home = { placeholder: "Search for commands...", items };
     let page = home;
-    let title = "Equicord";
+    let title = "Okcord";
     let draft: CustomCommand | undefined;
     if (shortcut) {
         const item = items.find(entry => entry.id === shortcut);
@@ -470,7 +470,7 @@ function onKeyDown(event: KeyboardEvent) {
             } else if (action !== "cancel") return;
             draft = undefined;
             selected = 0;
-            palette?.update({ title: "Equicord", body: render() });
+            palette?.update({ title: "Okcord", body: render() });
             return;
         }
         const id = results[selected]?.id;
@@ -507,7 +507,7 @@ function onKeyDown(event: KeyboardEvent) {
                 void DataStore.set("CommandPalette_aliases", aliases);
             }
             alias = action === "set-alias" ? aliases[id] ?? "" : undefined;
-            palette?.update({ title: alias === undefined ? "Equicord" : "Set Alias", body: render() });
+            palette?.update({ title: alias === undefined ? "Okcord" : "Set Alias", body: render() });
             return;
         }
         actions = false;
@@ -701,7 +701,7 @@ function onKeyDown(event: KeyboardEvent) {
             page = home;
             query = "";
             selected = 0;
-            palette?.update({ title: "Equicord", body: render() });
+            palette?.update({ title: "Okcord", body: render() });
         } else {
             return false;
         }

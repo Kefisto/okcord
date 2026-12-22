@@ -7,11 +7,13 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Whether to attempt to prevent Discord crashes.",
         default: true,
+        hidden: true,
     },
     attemptToNavigateToHome: {
         type: OptionType.BOOLEAN,
         description: "Whether to attempt to navigate to the home when preventing Discord crashes.",
         default: false,
+        hidden: true,
     },
 });
 

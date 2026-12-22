@@ -99,7 +99,7 @@ const settings = definePluginSettings({
             };
         },
         onAction(action: string) {
-            if (action === "test") forward("Hello from Equicord!", "This is a test notification!");
+            if (action === "test") forward("Hello from Okcord!", "This is a test notification!");
         },
     },
 });
@@ -171,7 +171,7 @@ function forward(title: string, content: string, icon?: string) {
         content,
         useBase64Icon: Boolean(icon),
         icon: icon ?? "default",
-        sourceApp: "Equicord",
+        sourceApp: "Okcord",
     };
     if (settings.store.preferUDP) {
         try {
@@ -201,7 +201,7 @@ function forward(title: string, content: string, icon?: string) {
     socket = state;
     const close = () => { if (socket === state) disconnect(); };
     try {
-        state.handle = connectWs(`ws://127.0.0.1:${port}/?client=Equicord`, {
+        state.handle = connectWs(`ws://127.0.0.1:${port}/?client=Okcord`, {
             onOpen() {
                 if (socket !== state) return;
                 clearTimeout(state.deadline);

@@ -148,7 +148,7 @@ const settings = definePluginSettings({
     },
 });
 
-migratePluginSettings("CursorBuddy", "Oneko", "oneko");
+migratePluginSettings("CursorBuddy", "Oneko");
 
 definePlugin({
     name: "CursorBuddy",

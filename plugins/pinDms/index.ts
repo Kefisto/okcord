@@ -1,10 +1,11 @@
 import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
 import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore, UserStore } from "@api/Stores";
-import { registerStyle } from "@api/Styles";
+import { refreshMemberListDecorators } from "@api/MemberListDecorators";
+import { ChannelStore, SelectedChannelStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import { openModal } from "@utils/modal";
+import { dmListHeads, setDmListLayout } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const PinOrder = {
@@ -14,12 +15,6 @@ const PinOrder = {
 
 const DEFAULT_COLOR = 10070709;
 const LEGACY_STORE_KEY = "PinDMs_pinnedChannels";
-const STYLE_ID = "pin-dms";
-const STYLE_CSS = [
-    ".vc-pindms-section-container { box-sizing: border-box; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; font-size: 14px; line-height: 16px; letter-spacing: 0.02em; font-weight: 500; cursor: pointer; }",
-    ".vc-pindms-collapse-icon { width: 16px; height: 16px; transform: rotate(90deg); }",
-    ".vc-pindms-collapsed .vc-pindms-collapse-icon { transform: rotate(0deg); }",
-].join("\n");
 
 interface Category {
     id: string;
@@ -29,8 +24,8 @@ interface Category {
     channels: string[];
 }
 
-const cleanups: (() => void)[] = [];
-let stopped = false;
+let stopped = true;
+let refreshTimer: number | undefined;
 
 const settings = definePluginSettings({
     pinOrder: {
@@ -40,12 +35,14 @@ const settings = definePluginSettings({
             { label: "Most recent message", value: PinOrder.LastMessage, default: true },
             { label: "Custom (right click channels to reorder)", value: PinOrder.Custom },
         ],
+        onChange: () => sync(),
     },
     canCollapseDmSection: {
         displayName: "Can Collapse DM Section",
         type: OptionType.BOOLEAN,
         description: "Allow uncategorised DMs section to be collapsable",
         default: false,
+        onChange: () => sync(),
     },
     dmSectionCollapsed: {
         displayName: "DM Section Collapsed",
@@ -58,6 +55,8 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Show pinned group DMs in the friends sidebar.",
         default: true,
+        // Phoenix has no friends sidebar.
+        hidden: true,
     },
     userBasedCategoryList: {
         type: OptionType.CUSTOM,
@@ -87,6 +86,49 @@ function saveCategoriesFor(userId: string, categories: Category[]): void {
         ...base,
         [userId]: categories.map(c => ({ ...c, channels: [...c.channels] })),
     };
+    sync();
+}
+
+function dmSectionCollapsed(): boolean {
+    return settings.store.canCollapseDmSection && settings.store.dmSectionCollapsed;
+}
+
+/** Hands Phoenix's DM list the pins, and the rows their headers. */
+function sync(): void {
+    clearTimeout(refreshTimer);
+    const categories = stopped ? [] : getCategories();
+    const othersCollapsed = !stopped && dmSectionCollapsed();
+    if (!categories.length && !othersCollapsed && (stopped || !settings.store.canCollapseDmSection)) {
+        setDmListLayout?.(null);
+    } else {
+        setDmListLayout?.({
+            groups: categories.map(c => ({ channels: [...c.channels], collapsed: Boolean(c.collapsed) })),
+            custom: settings.store.pinOrder === PinOrder.Custom,
+            othersCollapsed,
+            selected: othersCollapsed || categories.some(c => c.collapsed) ? SelectedChannelStore.getChannelId() ?? null : null,
+        });
+    }
+    refreshMemberListDecorators();
+}
+
+/** A new message can move another DM to the top of its category once Phoenix has sorted its list. */
+function refreshHeadersSoon(channelId: string): void {
+    if (stopped || !settings.store.canCollapseDmSection && !isPinned(channelId)) return;
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => refreshMemberListDecorators(), 500);
+}
+
+function updateCategory(id: string, change: Partial<Category>): void {
+    saveCategories(getCategories().map(c => c.id === id ? { ...c, ...change } : c));
+}
+
+function moveCategory(id: string, direction: -1 | 1): void {
+    const categories = [...getCategories()];
+    const from = categories.findIndex(c => c.id === id);
+    const to = from + direction;
+    if (from < 0 || !categories[to]) return;
+    [categories[from], categories[to]] = [categories[to], categories[from]];
+    saveCategories(categories);
 }
 
 function saveCategories(categories: Category[]): void {
@@ -158,9 +200,9 @@ function resolveUserDmTarget(event: { channelId?: string; userId?: string; }): s
         || (event.userId ? findDmChannelForUser(event.userId) : undefined);
 }
 
-function openCategoryModal(channelId: string): void {
-    let name = `Pin Category ${getCategories().length + 1}`;
-    let color = DEFAULT_COLOR;
+function openCategoryModal(category: Category | null, channelId?: string): void {
+    let name = category?.name ?? `Pin Category ${getCategories().length + 1}`;
+    let color = category?.color ?? DEFAULT_COLOR;
     const body = (): Equicord.UiNode => ({
         type: "stack",
         gap: 8,
@@ -171,17 +213,25 @@ function openCategoryModal(channelId: string): void {
             { type: "color", id: "pindms-color", value: `#${color.toString(16).padStart(6, "0")}`, action: "color" },
         ],
     });
-    const footer = (): Equicord.CustomModalFooterButton[] => [{ label: "Create", variant: "primary", disabled: !name, action: "create" }];
+    const footer = (): Equicord.CustomModalFooterButton[] => [
+        ...category ? [{ label: "Delete Category", variant: "danger" as const, action: "delete" }] : [],
+        { label: category ? "Save" : "Create", variant: "primary", disabled: !name, action: "save" },
+    ];
     const modal = openModal({
-        title: "New Category",
+        title: `${category ? "Edit" : "New"} Category`,
         size: "sm",
         body: body(),
         footer: footer(),
         onAction(action, value) {
             if (action === "name") name = value ?? "";
             else if (action === "color" && /^#?[0-9a-f]{6}$/i.test(value ?? "")) color = parseInt(value!.replace("#", ""), 16);
-            else if (action === "create" && name) {
-                saveCategories([...getCategories(), { id: `cat-${Date.now()}`, name, color, collapsed: false, channels: [channelId] }]);
+            else if (action === "delete" && category) {
+                saveCategories(getCategories().filter(c => c.id !== category.id));
+                modal.close();
+                return;
+            } else if (action === "save" && name) {
+                if (category) updateCategory(category.id, { name, color });
+                else saveCategories([...getCategories(), { id: `cat-${Date.now()}`, name, color, collapsed: false, channels: channelId ? [channelId] : [] }]);
                 modal.close();
                 return;
             }
@@ -190,9 +240,31 @@ function openCategoryModal(channelId: string): void {
     });
 }
 
+function categoryMenuItems(category: Category): Equicord.ContextMenuChildItem[] {
+    const categories = getCategories();
+    const index = categories.findIndex(c => c.id === category.id);
+    return [
+        { type: "separator" },
+        {
+            id: "vc-pindms-collapse-category",
+            label: category.collapsed ? "Expand Category" : "Collapse Category",
+            onClick: () => updateCategory(category.id, { collapsed: !category.collapsed }),
+        },
+        { id: "vc-pindms-edit-category", label: "Edit Category", onClick: () => openCategoryModal(category) },
+        ...index > 0 ? [{ id: "vc-pindms-move-category-up", label: "Move Category Up", onClick: () => moveCategory(category.id, -1) }] : [],
+        ...index < categories.length - 1 ? [{ id: "vc-pindms-move-category-down", label: "Move Category Down", onClick: () => moveCategory(category.id, 1) }] : [],
+        {
+            id: "vc-pindms-delete-category",
+            label: "Delete Category",
+            danger: true,
+            onClick: () => saveCategories(getCategories().filter(c => c.id !== category.id)),
+        },
+    ];
+}
+
 function createPinMenuItem(channelId: string): Equicord.ContextMenuRow {
     const categories = getCategories();
-    const pinned = isPinned(channelId);
+    const pinned = categories.find(c => c.channels.includes(channelId));
     const custom = settings.store.pinOrder === PinOrder.Custom;
     const children: Equicord.ContextMenuChildItem[] = pinned
         ? [
@@ -204,9 +276,10 @@ function createPinMenuItem(channelId: string): Equicord.ContextMenuRow {
             },
             ...custom && canMoveChannel(channelId, -1) ? [{ id: "move-up", label: "Move Up", onClick: () => moveChannel(channelId, -1) }] : [],
             ...custom && canMoveChannel(channelId, 1) ? [{ id: "move-down", label: "Move Down", onClick: () => moveChannel(channelId, 1) }] : [],
+            ...categoryMenuItems(pinned),
         ]
         : [
-            { id: "vc-add-category", label: "Add Category", onClick: () => openCategoryModal(channelId) },
+            { id: "vc-add-category", label: "Add Category", onClick: () => openCategoryModal(null, channelId) },
             ...categories.length ? [{ type: "separator" as const }] : [],
             ...categories.map(category => ({
                 id: `pin-category-${category.id}`,
@@ -283,19 +356,43 @@ definePlugin({
 
     start() {
         stopped = false;
-        cleanups.splice(0).forEach(fn => fn());
-
         const meId = UserStore.getCurrentUser()?.id;
-        if (typeof meId === "string" && meId) {
-            void migratePinsForUser(meId);
-        }
-
-        cleanups.push(registerStyle(STYLE_ID, STYLE_CSS));
+        if (typeof meId === "string" && meId) void migratePinsForUser(meId);
+        sync();
     },
 
     stop() {
         stopped = true;
-        cleanups.splice(0).forEach(fn => fn());
+        sync();
+    },
+
+    renderMemberListDecorator({ type, channel }) {
+        if (type !== "dm" || !channel?.id) return null;
+        const categories = getCategories();
+        const own = categories.find(c => c.channels.includes(channel.id));
+        // Without the DM list hook the pins cannot move to the top, so they only get their mark.
+        if (!dmListHeads) return own ? { icon: "icons/Pin.svg", size: 12, tooltip: own.name } : null;
+        const head = dmListHeads().indexOf(channel.id);
+        if (head < 0) return null;
+        const category = categories[head];
+        if (!category) {
+            if (!settings.store.canCollapseDmSection) return null;
+            const collapsed = dmSectionCollapsed();
+            return {
+                text: `${collapsed ? "\u25b8" : "\u25be"} Direct Messages`,
+                tooltip: collapsed ? "Expand Direct Messages" : "Collapse Direct Messages",
+                onClick() {
+                    settings.store.dmSectionCollapsed = !settings.store.dmSectionCollapsed;
+                    sync();
+                },
+            };
+        }
+        return {
+            text: `${category.collapsed ? "\u25b8" : "\u25be"} ${category.name}`,
+            color: `#${category.color.toString(16).padStart(6, "0")}`,
+            tooltip: category.collapsed ? `Expand ${category.name} (${category.channels.length})` : `Collapse ${category.name}`,
+            onClick: () => updateCategory(category.id, { collapsed: !category.collapsed }),
+        };
     },
 
     gateway: {
@@ -303,6 +400,13 @@ definePlugin({
             if (typeof data?.user?.id === "string" && data.user.id) {
                 void migratePinsForUser(data.user.id);
             }
+            sync();
+        },
+        MESSAGE_CREATE(message: { channel_id?: string; guild_id?: string; }) {
+            if (message?.channel_id && !message.guild_id) refreshHeadersSoon(message.channel_id);
+        },
+        "equicord:channel-select"() {
+            if (dmSectionCollapsed() || getCategories().some(c => c.collapsed)) sync();
         },
     },
 });

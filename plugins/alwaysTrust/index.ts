@@ -21,11 +21,6 @@ const settings = definePluginSettings({
         description: "Removes the enter server name requirement when deleting a server",
         restartNeeded: true,
     },
-    confirmModal: {
-        type: OptionType.BOOLEAN,
-        description: 'Should a "are you sure you want to delete" modal be shown?',
-        default: true,
-    },
 });
 
 definePlugin({

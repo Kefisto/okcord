@@ -1,7 +1,7 @@
 import { definePluginSettings, migrateSettingFromStorage, migrateSettingsFromPlugin } from "@api/Settings";
 import { ChannelStore, GuildStore, UserStore, VoiceStateStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
-import { speak } from "@utils/native";
+import { narratorVoices, speak } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const STAGE_CHANNEL_TYPE = 13;
@@ -58,6 +58,40 @@ function narrate(text: string): void {
     speak?.(text, rate, volume, voice);
 }
 
+let voices: { name: string; language: string; }[] | undefined;
+
+/** Undefined where the installed voices cannot be listed. */
+function installedVoices() {
+    return voices ??= narratorVoices?.();
+}
+
+function voicePicker(): Equicord.UiNode {
+    const { voice } = settings.store;
+    const installed = installedVoices();
+    if (!installed) return { type: "input", id: "vcn-voice", value: voice, placeholder: "Select a voice", action: "setVoice" };
+    return {
+        type: "select",
+        id: "vcn-voice",
+        value: installed.some(v => v.name === voice) ? voice : "",
+        disabled: !installed.length,
+        options: [
+            { label: "System default", value: "" },
+            ...installed.map(v => ({ label: v.language ? `${v.name} (${v.language})` : v.name, value: v.name })),
+        ],
+        action: "setVoice",
+    };
+}
+
+function voiceWarning(): Equicord.UiNode[] {
+    const installed = installedVoices();
+    if (!installed) return [];
+    if (!installed.length)
+        return [{ type: "notice", color: "danger", text: "No narrator voices found. Try installing some in the Narrator settings of your Operating System" }];
+    return installed.some(v => v.language.startsWith("en"))
+        ? []
+        : [{ type: "notice", color: "warn", text: "You don't have any English voices installed, so the narrator might sound weird" }];
+}
+
 const SAMPLE_TYPES = ["join", "leave", "move", "mute", "unmute", "deafen", "undeafen"] as const;
 
 function handleAction(action: string, value?: string) {
@@ -68,7 +102,7 @@ function handleAction(action: string, value?: string) {
         const tmpl = settings.store[key];
         if (typeof tmpl === "string") {
             const me = UserStore.getCurrentUser();
-            const uname = me?.username || "Equicord";
+            const uname = me?.username || "Okcord";
             narrate(formatTemplate(tmpl, uname, "general", me?.global_name || uname, uname));
         }
     }
@@ -83,7 +117,7 @@ const settings = definePluginSettings({
             gap: 8,
             children: [
                 { type: "heading", title: "Voice" },
-                { type: "input", id: "vcn-voice", value: settings.store.voice, placeholder: "Select a voice", action: "setVoice" },
+                voicePicker(),
             ],
         }),
         onAction: handleAction,
@@ -241,6 +275,7 @@ definePlugin({
                         action: `sample:${t}`,
                     })),
                 },
+                ...voiceWarning(),
             ],
         };
     },

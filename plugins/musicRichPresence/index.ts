@@ -1,9 +1,8 @@
-import { sendGatewayPayload } from "@api/Gateway";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings, migratePluginSetting, migratePluginSettings } from "@api/Settings";
 import { PresenceStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
-import { openExternal } from "@utils/native";
+import { openExternal, setLocalActivity } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const DISCORD_APP_ID = "1108588077900898414";
@@ -11,7 +10,7 @@ const LASTFM_PLACEHOLDER_IMAGE_HASH = "2a96cbd8b46e442fc41c2b86b821562f";
 const LASTFM_USERNAME_RE = /^[\w-]{2,15}$/;
 const CACHE_TTL_MS = 15 * 60 * 1000;
 const YOUTUBE_RE = /^((?:https?:)?\/\/)?((?:www|m)\.)?((?:youtube(?:-nocookie)?\.com|youtu\.be))(\/(?:[\w-]+\?v=|embed\/|live\/|v\/)?)([\w-]+)(\S+)?$/;
-const MUSICBRAINZ_UA = "EquicordPhoenix/1.0 (https://equicord.org)";
+const MUSICBRAINZ_UA = "Okcord/1.0 (https://github.com/Kefisto/okcord)";
 
 const NameFormat = {
     StatusName: "status-name",
@@ -163,7 +162,6 @@ const settings = definePluginSettings({
 
 let unusableUserApiKey: string | null = null;
 let updateInterval: number | undefined;
-let lastSentSignature = "";
 let running = false;
 
 function hasInvalidCustomInstance(): boolean {
@@ -533,24 +531,12 @@ async function buildActivity(track: TrackData): Promise<Record<string, any>> {
     return activity;
 }
 
-function pushPresence(activity: Record<string, any> | null, force = false): void {
-    const sig = JSON.stringify(activity);
-    if (!force && sig === lastSentSignature) return;
-
-    const st = PresenceStore.getStatus();
-    const existing = Array.isArray(st?.activities)
-        ? st.activities.filter(a => a?.application_id !== DISCORD_APP_ID)
-        : [];
+// Kept by the loader, so it survives Phoenix sending a presence of its own for a game or a status change.
+function pushPresence(activity: Record<string, any> | null): void {
     try {
-        sendGatewayPayload(3, {
-            status: st?.status || "online",
-            since: null,
-            activities: activity ? [...existing, activity] : existing,
-            afk: false,
-        });
-        lastSentSignature = sig;
+        setLocalActivity?.(DISCORD_APP_ID, activity);
     } catch {
-        // Gateway may not be connected yet; retry on next poll.
+        // The gateway may not be connected yet, the next poll tries again.
     }
 }
 
@@ -598,7 +584,7 @@ definePlugin({
                         children: [
                             { type: "heading", title: "About Last.fm API keys" },
                             { type: "text", text: "To get an API key, you need a Last.fm Pro subscription ($5/month). If you have Pro, make an API key and enter it into the settings." },
-                            { type: "text", text: "For people without Pro, Equicord tries to scrape the data from Last.fm. This may be less reliable than using your own API key." },
+                            { type: "text", text: "For people without Pro, Okcord tries to scrape the data from Last.fm. This may be less reliable than using your own API key." },
                         ],
                     },
                     {
@@ -640,7 +626,6 @@ definePlugin({
 
     start() {
         running = true;
-        lastSentSignature = "";
         void updatePresence();
         updateInterval = setInterval(() => {
             void updatePresence();
@@ -653,10 +638,7 @@ definePlugin({
             clearInterval(updateInterval);
             updateInterval = undefined;
         }
-        if (lastSentSignature && lastSentSignature !== "null") {
-            pushPresence(null, true);
-        }
-        lastSentSignature = "";
+        pushPresence(null);
         unusableUserApiKey = null;
         invalidateListenBrainzCache();
         assetCache.clear();

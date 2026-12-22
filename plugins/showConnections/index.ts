@@ -65,6 +65,12 @@ function getPlatformUrl(account: Record<string, any>): string | null {
         case "ebay": return name ? `https://www.ebay.com/usr/${name}` : null;
         case "soundcloud": return name ? `https://soundcloud.com/${name}` : null;
         case "roblox": return id ? `https://www.roblox.com/users/${id}/profile` : null;
+        case "letterboxd": return name ? `https://letterboxd.com/${name}/` : null;
+        case "mastodon": {
+            // user@server
+            const [, user, server] = /^@?([\w.-]+)@([\w.-]+)$/.exec(String(account.name)) ?? [];
+            return server ? `https://${server}/@${user}` : null;
+        }
         case "xbox": return name ? `https://www.xbox.com/en-US/play/user/${name}` : null;
         case "domain": return /^[\w.-]+$/.test(account.name) ? `https://${account.name}` : null;
         default: return null;
@@ -114,11 +120,6 @@ const settings = definePluginSettings({
     showGithubOrgs: {
         type: OptionType.BOOLEAN,
         description: "Show GitHub organizations the user is a member of",
-        default: true,
-    },
-    showOnModal: {
-        type: OptionType.BOOLEAN,
-        description: "Show connected accounts in the full-size profile modal",
         default: true,
     },
 });

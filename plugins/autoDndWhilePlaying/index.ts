@@ -1,4 +1,4 @@
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, Settings } from "@api/Settings";
 import { PresenceStore, UserStore } from "@api/Stores";
 import { getUserSettingLazy, onUserSettingsChange } from "@api/UserSettings";
 import { Devs } from "@utils/constants";
@@ -25,9 +25,19 @@ let savedStatus: string | null = null;
 let playingGame = false;
 let removeSettingsListener: (() => void) | null = null;
 
+const MUSIC_RICH_PRESENCE_APP_ID = "1108588077900898414";
+
+// Upstream goes by the running games, which a presence made by another plugin is not.
+function isPluginActivity(activity: any): boolean {
+    if (activity.application_id === MUSIC_RICH_PRESENCE_APP_ID) return true;
+    const profiles = Settings.plugins?.CustomRPC?.profiles;
+    return Array.isArray(profiles)
+        && profiles.some(p => p?.appName === activity.name && (p.appID || "0") === activity.application_id);
+}
+
 function hasPlayingActivity(activities: unknown): boolean {
     if (!Array.isArray(activities)) return false;
-    return activities.some((a: any) => a && Number(a.type) === 0);
+    return activities.some((a: any) => a && Number(a.type) === 0 && !isPluginActivity(a));
 }
 
 function collectSessionActivities(sessions: unknown): unknown[] {

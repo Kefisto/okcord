@@ -1,5 +1,6 @@
 import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
+import { openModal } from "@utils/modal";
 import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
@@ -27,12 +28,53 @@ function resolveAttachmentUrl(att: any): string | undefined {
     return undefined;
 }
 
-function findTextAttachment(msg: Record<string, any> | undefined): any {
-    if (!msg) return undefined;
-    const direct = Array.isArray(msg.attachments) ? msg.attachments.find(isTextAttachment) : undefined;
-    if (direct) return direct;
-    const snapAtts = msg.message_snapshots?.[0]?.message?.attachments;
-    return Array.isArray(snapAtts) ? snapAtts.find(isTextAttachment) : undefined;
+function findTextAttachments(msg: Record<string, any> | undefined): any[] {
+    const direct = (msg?.attachments ?? []).filter(isTextAttachment);
+    return direct.length ? direct : (msg?.message_snapshots?.[0]?.message?.attachments ?? []).filter(isTextAttachment);
+}
+
+const isTooLarge = (att: any) => typeof att?.size === "number" && att.size > MAX_COPY_BYTES;
+
+async function copyFile(att: any, messageId: string | undefined): Promise<void> {
+    const url = resolveAttachmentUrl(att);
+    if (!url || isTooLarge(att)) return;
+    try {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const text = await response.text();
+        if (!active || !copyToClipboard?.(text)) return;
+        showToast?.("Copied to clipboard!", "success");
+        flashCopiedFeedback(messageId);
+    } catch {
+        showToast?.("Failed to load the file.", "critical");
+    }
+}
+
+/** Phoenix has no room for a button on each file, so a message with several asks which one. */
+function chooseFile(files: any[], messageId: string | undefined): void {
+    const modal = openModal({
+        title: "Copy File Contents",
+        size: "sm",
+        body: {
+            type: "stack",
+            gap: 8,
+            children: files.map((file, i): Equicord.UiNode => ({
+                type: "row",
+                gap: 8,
+                align: "center",
+                justify: "between",
+                children: [
+                    { type: "text", text: String(file.filename), flexGrow: 1 },
+                    { type: "button", id: `cfc-${i}`, label: isTooLarge(file) ? "Too large" : "Copy", size: "small", variant: "secondary", disabled: isTooLarge(file), action: `copy:${i}` },
+                ],
+            })),
+        },
+        onAction(action) {
+            if (!action.startsWith("copy:")) return;
+            void copyFile(files[Number(action.slice(5))], messageId);
+            modal.close();
+        },
+    });
 }
 
 function flashCopiedFeedback(messageId: string | undefined): void {
@@ -58,9 +100,9 @@ definePlugin({
     messagePopoverButton: {
         icon: "icons/Copy.svg",
         render(message) {
-            const textAtt = findTextAttachment(message);
-            if (message.author && !textAtt) return null;
-            const tooLarge = typeof textAtt?.size === "number" && textAtt.size > MAX_COPY_BYTES;
+            const files = findTextAttachments(message);
+            if (message.author && !files.length) return null;
+            const tooLarge = files.length > 0 && files.every(isTooLarge);
             const copied = copiedId === message.id;
             return {
                 label: "Copy File Contents",
@@ -68,23 +110,10 @@ definePlugin({
                 tooltipText: copied ? "Copied!" : tooLarge ? "File too large to copy" : "Copy File Contents",
                 disabled: tooLarge,
                 async onClick(event) {
-                    const msg = await getContextMessage(event);
-                    if (!active) return;
-                    const att = findTextAttachment(msg);
-                    const url = resolveAttachmentUrl(att);
-                    if (!url || typeof att.size === "number" && att.size > MAX_COPY_BYTES) return;
-                    void fetch(url)
-                        .then(response => {
-                            if (!response.ok) throw new Error(`Attachment HTTP ${response.status}`);
-                            return response.text();
-                        })
-                        .then(text => {
-                            if (!active) return;
-                            if (!copyToClipboard?.(text)) return;
-                            showToast?.("Copied to clipboard!", "success");
-                            flashCopiedFeedback(event.messageId);
-                        })
-                        .catch(() => { });
+                    const found = findTextAttachments(await getContextMessage(event));
+                    if (!active || !found.length) return;
+                    if (found.length > 1) chooseFile(found, event.messageId);
+                    else await copyFile(found[0], event.messageId);
                 },
             };
         },

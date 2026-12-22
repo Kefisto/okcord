@@ -12,7 +12,7 @@ const settings = definePluginSettings({
     onboarding: {
         type: OptionType.BOOLEAN,
         default: true,
-        description: 'Bypass the onboarding requirements ("Making this change will make your server incompatible [...]")',
+        description: 'Bypass the onboarding requirements ("Making this change will make your server incompatible [...]") when you deny a permission or delete a channel. Discord can still ask when it saves',
         restartNeeded: true,
     },
 });

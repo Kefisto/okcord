@@ -6,11 +6,10 @@ import { definePluginSettings, Settings } from "@api/Settings";
 import { ChannelStore, GuildStore, UserStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { confirmAction, openModal } from "@utils/modal";
-import { openChannel, relaunch, showToast } from "@utils/native";
+import { openExternal, relaunch, showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
 const GUILD_ID = "1173279886065029291";
-const SUPPORT_CHANNEL_ID = "1297590739911573585";
 const EQUIBOT_USER_ID = "1243063117852835941";
 const VC_SUPPORT_CHANNEL_ID = "1026515880080842772";
 const UNOFFICIAL_GUILD_ID = "1547592274576285768";
@@ -109,7 +108,7 @@ definePlugin({
                                 type: "switch",
                                 id: `card-${link.name}`,
                                 label: name ?? link.name,
-                                description: name ? plugins[name].description : link.description || "This plugin is not on this version of Equicord. Try updating!",
+                                description: name ? plugins[name].description : link.description || "This plugin is not on this version of Okcord. Try updating!",
                                 value: !!name && isPluginEnabled(name),
                                 disabled: !name || isPluginRequired(name),
                                 action: `card:${name}`,
@@ -160,14 +159,14 @@ definePlugin({
             const modal = openModal({
                 title: "Vencord Support Channel Warning",
                 size: "sm",
-                body: { type: "text", text: "Before asking for help. Check updates and if this issue is actually caused by Equicord!" },
+                body: { type: "text", text: "This is Vencord's support channel, and Okcord is not Vencord. Report problems with Okcord on its GitHub page." },
                 footer: [
                     { label: "Okay continue", variant: "secondary", action: "cancel" },
-                    { label: "Equicord Support", variant: "primary", action: "confirm" },
+                    { label: "Report on GitHub", variant: "primary", action: "confirm" },
                 ],
                 onAction(action) {
                     if (action === "cancel") clicked = true;
-                    else openChannel?.(SUPPORT_CHANNEL_ID, GUILD_ID);
+                    else openExternal?.("https://github.com/Kefisto/okcord/issues");
                     modal.close();
                 },
             });
@@ -183,7 +182,7 @@ definePlugin({
                 children: [
                     {
                         type: "text",
-                        text: "The discord.gg/equicord invite and the server behind it do not belong to us. To avoid impersonators, please join our only official server at discord.gg/wKgT9j2xfN.",
+                        text: "The discord.gg/equicord invite and the server behind it do not belong to the Equicord team. Their only official server is discord.gg/wKgT9j2xfN.",
                     },
                     { type: "checkbox", label: "Don't show this again", value: settings.store.dismissedUnofficialGuildWarning ?? false, action: "hide" },
                 ],

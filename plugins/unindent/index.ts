@@ -31,6 +31,7 @@ definePlugin({
     authors: [Devs.Ven],
     isVencord: true,
     tags: ["Chat", "Utility"],
+    rewriteHistory: true,
     gatewayBefore: {
         MESSAGE_CREATE: unindentIncoming,
         MESSAGE_UPDATE: unindentIncoming,

@@ -2,6 +2,7 @@ import { definePluginSettings } from "@api/Settings";
 import { registerStyle, unregisterStyle } from "@api/Styles";
 import { getLegacyUserSetting, getUserSetting, updateUserSettings } from "@api/UserSettings";
 import { Devs } from "@utils/constants";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const DEFAULT_COLOR = "313338";
@@ -153,6 +154,16 @@ const settings = definePluginSettings({
                         action: `switch-theme:${oppositeValue}`,
                     });
                 }
+                if (nitroThemeEnabled) {
+                    children.push({
+                        type: "button",
+                        id: "client-theme-disable-nitro",
+                        label: "Disable Nitro Theme",
+                        variant: "danger",
+                        size: "small",
+                        action: "disable-nitro-theme",
+                    });
+                }
             }
 
             return { type: "card", gap: 8, padding: 10, bordered: true, children };
@@ -163,6 +174,12 @@ const settings = definePluginSettings({
                 if (nextTheme === "dark" || nextTheme === "light") {
                     void updateUserSettings({ theme: nextTheme }).catch(() => { });
                 }
+                return;
+            }
+
+            if (action === "disable-nitro-theme") {
+                getUserSetting("appearance", "clientThemeSettings")?.updateSetting({})
+                    .catch(() => showToast?.("Could not turn off the Nitro theme.", "danger"));
                 return;
             }
 

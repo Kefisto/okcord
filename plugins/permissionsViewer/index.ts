@@ -1,11 +1,18 @@
 import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
+import { addGatewayListener, sendGatewayPayload } from "@api/Gateway";
 import { addProfileSection } from "@api/ProfileSections";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, GuildStore, UserStore } from "@api/Stores";
+import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
 import { openModal, showAlert } from "@utils/modal";
 import definePlugin, { OptionType } from "@utils/types";
+
+const NO_COLOR = "#99aab5";
+const UNKNOWN_USER = "Unknown User";
+const REQUEST_GUILD_MEMBERS = 8;
+const MOST_REQUESTED = 100;
 
 const PermissionsSortOrder = {
     HighestRole: 0,
@@ -85,6 +92,7 @@ interface Role {
     permissions: string;
     color?: number;
     unicode_emoji?: string | null;
+    icon?: string | null;
 }
 
 interface Overwrite {
@@ -100,6 +108,7 @@ interface PermissionEntry {
     name: string;
     colorHex: string;
     unicodeEmoji?: string;
+    iconUrl?: string;
     permissions?: bigint;
     overwriteAllow?: bigint;
     overwriteDeny?: bigint;
@@ -113,8 +122,10 @@ function roleColorHex(color?: number): string {
     if (typeof color === "number" && color > 0) {
         return `#${color.toString(16).padStart(6, "0")}`;
     }
-    return "#99aab5";
+    return NO_COLOR;
 }
+
+const roleIconUrl = ({ id, icon }: Role) => icon ? `https://cdn.discordapp.com/role-icons/${id}/${icon}.webp?size=24&quality=lossless` : undefined;
 
 function truncate(text: string, max: number): string {
     return text.length > max ? `${text.slice(0, max - 1)}…` : text;
@@ -151,8 +162,9 @@ function sortPermissionOverwrites(overwrites: Overwrite[], roles: Role[]): Overw
     });
 }
 
-function openRolesAndUsersPermissionsModal(entries: PermissionEntry[], header: string): void {
+function openRolesAndUsersPermissionsModal(entries: PermissionEntry[], header: string, guildId: string): void {
     let selectedIndex = 0;
+    let stopListening: (() => void) | undefined;
 
     const buildBody = (): Equicord.UiNode => {
         const selected = entries[selectedIndex];
@@ -172,7 +184,9 @@ function openRolesAndUsersPermissionsModal(entries: PermissionEntry[], header: s
             const rowChildren: Equicord.UiNode[] = [];
             if (entry.kind === "role" || entry.kind === "owner") {
                 rowChildren.push({ type: "dot", color: entry.colorHex, size: 12 });
-                if (entry.unicodeEmoji) {
+                if (entry.iconUrl) {
+                    rowChildren.push({ type: "image", src: entry.iconUrl, size: 20 });
+                } else if (entry.unicodeEmoji) {
                     rowChildren.push({ type: "text", text: entry.unicodeEmoji, size: 14 });
                 }
             } else {
@@ -202,6 +216,20 @@ function openRolesAndUsersPermissionsModal(entries: PermissionEntry[], header: s
         });
 
         const permRows: Equicord.UiNode[] = [];
+        if (selected.id) {
+            permRows.push({
+                type: "row",
+                gap: 8,
+                paddingY: 8,
+                borderBottom: true,
+                children: [
+                    { type: "button", id: "pv-copy-id", label: selected.kind === "role" ? "Copy Role ID" : "Copy User ID", icon: "icons/Copy.svg", variant: "secondary", size: "small", action: "copy-id" },
+                    ...selected.kind === "role" && selected.colorHex !== NO_COLOR
+                        ? [{ type: "button" as const, id: "pv-copy-color", label: "Copy Role Color", icon: "icons/PaintPalette.svg", variant: "secondary" as const, size: "small" as const, action: "copy-color" }]
+                        : [],
+                ],
+            });
+        }
         for (const bitIdx of PERMISSION_BITS) {
             const bit = 1n << BigInt(bitIdx);
             const spec = PERMISSION_SPECS[bitIdx];
@@ -266,8 +294,12 @@ function openRolesAndUsersPermissionsModal(entries: PermissionEntry[], header: s
         title: `${header} Permissions`,
         size: "xl",
         body: buildBody(),
+        onClose: () => stopListening?.(),
         onAction(action) {
-            if (action.startsWith("select:")) {
+            const selected = entries[selectedIndex];
+            if (action === "copy-id" && selected?.id) copyToClipboard?.(selected.id);
+            else if (action === "copy-color" && selected) copyToClipboard?.(selected.colorHex);
+            else if (action.startsWith("select:")) {
                 const idx = Number(action.slice(7));
                 if (Number.isInteger(idx) && idx >= 0 && idx < entries.length && idx !== selectedIndex) {
                     selectedIndex = idx;
@@ -276,14 +308,26 @@ function openRolesAndUsersPermissionsModal(entries: PermissionEntry[], header: s
             }
         },
     });
+
+    const unknown = entries.filter(entry => entry.kind === "member" && entry.name === UNKNOWN_USER);
+    if (!unknown.length) return;
+    stopListening = addGatewayListener("GUILD_MEMBERS_CHUNK", chunk => {
+        if (chunk.guild_id !== guildId) return;
+        for (const { user } of chunk.members ?? []) {
+            const entry = unknown.find(entry => entry.id === user?.id);
+            if (entry && user.username) entry.name = user.username;
+        }
+        modal.update({ body: buildBody() });
+    });
+    sendGatewayPayload(REQUEST_GUILD_MEMBERS, { guild_id: guildId, user_ids: unknown.slice(0, MOST_REQUESTED).map(entry => entry.id), limit: 0 });
 }
 
-function openUserPermissionsModal(memberRoles: Role[], isOwner: boolean, entries: PermissionEntry[], header: string): void {
+function openUserPermissionsModal(memberRoles: Role[], isOwner: boolean, entries: PermissionEntry[], header: string, guildId: string): void {
     const buildBody = (): Equicord.UiNode => {
         const highestFirst = Number(settings.store.permissionsSortOrder) === PermissionsSortOrder.HighestRole;
         const userRoles = sortRoles(memberRoles);
         const granted: { title: string; roleName: string; colorHex: string; position: number; }[] = [];
-        if (isOwner) granted.push({ title: "Server Owner", roleName: "Owner", colorHex: "#99aab5", position: Infinity });
+        if (isOwner) granted.push({ title: "Server Owner", roleName: "Owner", colorHex: NO_COLOR, position: Infinity });
         for (const bitIdx of PERMISSION_BITS) {
             const bit = 1n << BigInt(bitIdx);
             const role = userRoles.find(r => (bits(r.permissions) & bit) === bit);
@@ -339,7 +383,7 @@ function openUserPermissionsModal(memberRoles: Role[], isOwner: boolean, entries
                 modal.update({ body: buildBody() });
             } else if (action === "details") {
                 modal.close();
-                openRolesAndUsersPermissionsModal(entries, header);
+                openRolesAndUsersPermissionsModal(entries, header, guildId);
             }
         },
     });
@@ -379,6 +423,7 @@ async function showPermissions(event: Equicord.UiClickEvent, scope: "guild" | "c
                     name: role?.name ?? "Unknown Role",
                     colorHex: roleColorHex(role?.color),
                     unicodeEmoji: role?.unicode_emoji || undefined,
+                    iconUrl: role && roleIconUrl(role),
                     overwriteAllow: bits(item.allow),
                     overwriteDeny: bits(item.deny),
                 };
@@ -387,17 +432,17 @@ async function showPermissions(event: Equicord.UiClickEvent, scope: "guild" | "c
             const u = UserStore.getUser(item.id) ?? cachedMember?.user;
             const label = u?.username
                 ?? cachedMember?.nick
-                ?? "Unknown User";
+                ?? UNKNOWN_USER;
             return {
                 kind: "member",
                 id: item.id,
                 name: label,
-                colorHex: "#99aab5",
+                colorHex: NO_COLOR,
                 overwriteAllow: bits(item.allow),
                 overwriteDeny: bits(item.deny),
             };
         });
-        openRolesAndUsersPermissionsModal(entries, channel?.name || event.channelId || guildId);
+        openRolesAndUsersPermissionsModal(entries, channel?.name || event.channelId || guildId, guildId);
         return;
     }
 
@@ -433,18 +478,19 @@ async function showPermissions(event: Equicord.UiClickEvent, scope: "guild" | "c
             name: role.name,
             colorHex: roleColorHex(role.color),
             unicodeEmoji: role.unicode_emoji || undefined,
+            iconUrl: roleIconUrl(role),
             permissions: bits(role.permissions),
         }));
         if (isOwner) {
             entries.push({
                 kind: "owner",
                 name: "@owner",
-                colorHex: "#99aab5",
+                colorHex: NO_COLOR,
                 permissions: ALL_PERMISSIONS,
             });
         }
-        if (scope === "profile") openUserPermissionsModal(memberRoles, isOwner, entries, header);
-        else openRolesAndUsersPermissionsModal(entries, header);
+        if (scope === "profile") openUserPermissionsModal(memberRoles, isOwner, entries, header, guildId);
+        else openRolesAndUsersPermissionsModal(entries, header, guildId);
         return;
     }
 
@@ -454,12 +500,13 @@ async function showPermissions(event: Equicord.UiClickEvent, scope: "guild" | "c
         name: role.name,
         colorHex: roleColorHex(role.color),
         unicodeEmoji: role.unicode_emoji || undefined,
+        iconUrl: roleIconUrl(role),
         permissions: bits(role.permissions),
     }));
-    openRolesAndUsersPermissionsModal(entries, guild?.name || guildId);
+    openRolesAndUsersPermissionsModal(entries, guild?.name || guildId, guildId);
 }
 
-function makeContextMenuPatch(childId: string | string[], scope: "guild" | "channel" | "user"): NavContextMenuPatchCallback {
+function makeContextMenuPatch(childId: string | string[], scope: "guild" | "channel" | "user", icon?: string): NavContextMenuPatchCallback {
     return (children, context) => {
         const { channelId, guildId, userId } = context;
         if (scope === "guild" && !guildId) return;
@@ -468,6 +515,7 @@ function makeContextMenuPatch(childId: string | string[], scope: "guild" | "chan
         const item = {
             id: "perm-viewer-permissions",
             label: "View Permissions",
+            icon,
             onClick: (event: Equicord.UiClickEvent) => void showPermissions({ ...event, ...context }, scope),
         };
         const group = findGroupChildrenByChildId(childId, children);
@@ -475,8 +523,6 @@ function makeContextMenuPatch(childId: string | string[], scope: "guild" | "chan
         else children.splice(-1, 0, [item]);
     };
 }
-
-const guildContextMenuPatch = makeContextMenuPatch("privacy", "guild");
 
 definePlugin({
     name: "PermissionsViewer",
@@ -489,8 +535,8 @@ definePlugin({
     contextMenus: {
         "user-context": makeContextMenuPatch("roles", "user"),
         "channel-context": makeContextMenuPatch(["mute-channel", "unmute-channel"], "channel"),
-        "guild-context": guildContextMenuPatch,
-        "guild-header-popout": guildContextMenuPatch,
+        "guild-context": makeContextMenuPatch("privacy", "guild"),
+        "guild-header-popout": makeContextMenuPatch("privacy", "guild", "icons/Shield.svg"),
     },
 
     start() {

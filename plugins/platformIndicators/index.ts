@@ -106,6 +106,7 @@ const settings = definePluginSettings({
         description: "Whether to make the mobile indicator match the color of the user status.",
         default: true,
         restartNeeded: true,
+        hidden: true,
     },
     showBots: {
         type: OptionType.BOOLEAN,
@@ -122,7 +123,7 @@ const settings = definePluginSettings({
         description: "What console icon to use",
         restartNeeded: true,
         options: [
-            { label: "Equicord", value: "equicord", default: true },
+            { label: "Okcord", value: "equicord", default: true },
             { label: "Suncord", value: "suncord" },
             { label: "Vencord", value: "vencord" },
         ],

@@ -1,5 +1,7 @@
 import { definePluginSettings } from "@api/Settings";
+import { getUserSetting, onUserSettingsChange } from "@api/UserSettings";
 import { Devs } from "@utils/constants";
+import { setGuildFolders } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const FolderIconDisplay = {
@@ -10,12 +12,15 @@ const FolderIconDisplay = {
 
 const settings = definePluginSettings({
     sidebar: {
+        // Phoenix draws its server list itself, there is no second one for a folder.
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Display servers from folder on dedicated sidebar",
         restartNeeded: true,
         default: true,
     },
     sidebarAnim: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Animate opening the folder sidebar",
         default: true,
@@ -47,12 +52,14 @@ const settings = definePluginSettings({
         default: false,
     },
     keepIcons: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Keep showing guild icons in the primary guild bar folder when it's open in the BetterFolders sidebar",
         restartNeeded: true,
         default: false,
     },
     showFolderIcon: {
+        hidden: true,
         type: OptionType.SELECT,
         description: "Show the folder icon above the folder guilds in the BetterFolders sidebar",
         default: FolderIconDisplay.Always,
@@ -65,6 +72,25 @@ const settings = definePluginSettings({
     },
 });
 
+let removeListener: (() => void) | undefined;
+
+interface GuildFolder {
+    id?: string | number | { value?: string | number; };
+    guildIds?: (string | number)[];
+}
+
+/** Phoenix lists a server outside of every folder as a folder without an id. */
+function syncFolders() {
+    const folders = getUserSetting<GuildFolder[]>("guildFolders", "folders")?.getSetting() ?? [];
+    const byGuild: Record<string, string> = {};
+    for (const { id, guildIds } of folders) {
+        const folderId = typeof id === "object" ? id?.value : id;
+        if (folderId == null || String(folderId) === "0") continue;
+        for (const guildId of guildIds ?? []) byGuild[String(guildId)] = String(folderId);
+    }
+    setGuildFolders?.(byGuild);
+}
+
 definePlugin({
     name: "BetterFolders",
     description: "Shows server folders on dedicated sidebar and adds folder related improvements",
@@ -73,4 +99,18 @@ definePlugin({
     isVencord: true,
     isModified: true,
     settings,
+
+    start() {
+        syncFolders();
+        removeListener = onUserSettingsChange(syncFolders);
+    },
+
+    stop() {
+        removeListener?.();
+        removeListener = undefined;
+    },
+
+    gateway: {
+        READY: syncFolders,
+    },
 });

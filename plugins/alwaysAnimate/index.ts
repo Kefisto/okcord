@@ -1,7 +1,9 @@
 import { definePluginSettings } from "@api/Settings";
 import { Devs } from "@utils/constants";
+import { alwaysAnimates } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
+// The settings are read by patches/always_animate.rs and patches/picture_urls.rs.
 const settings = definePluginSettings({
     icons: {
         type: OptionType.BOOLEAN,
@@ -18,16 +20,6 @@ const settings = definePluginSettings({
         description: "Always animate server banners",
         default: true,
     },
-    nameplates: {
-        type: OptionType.BOOLEAN,
-        description: "Always animate nameplates",
-        default: true,
-    },
-    roleGradients: {
-        type: OptionType.BOOLEAN,
-        description: "Always animate role gradients",
-        default: true,
-    },
 });
 
 definePlugin({
@@ -36,12 +28,14 @@ definePlugin({
     tags: ["Appearance", "Fun"],
     authors: [Devs.FieryFlames],
     isVencord: true,
+    isModified: true,
     settings,
 
+    // Where Phoenix cannot be patched it is told that the account wants its emojis and stickers animated.
     gatewayBefore: {
         READY(data: Record<string, any>) {
             const us = data?.user_settings;
-            if (!us || typeof us !== "object") return;
+            if (alwaysAnimates || !us || typeof us !== "object") return;
             let mutated = false;
             if ((settings.store.icons || settings.store.statusEmojis) && us.animate_emoji === false) {
                 us.animate_emoji = true;
@@ -54,7 +48,7 @@ definePlugin({
             if (mutated) return data;
         },
         USER_SETTINGS_UPDATE(data: Record<string, any>) {
-            if (!data || typeof data !== "object") return;
+            if (alwaysAnimates || !data || typeof data !== "object") return;
             let mutated = false;
             if ((settings.store.icons || settings.store.statusEmojis) && data.animate_emoji === false) {
                 data.animate_emoji = true;

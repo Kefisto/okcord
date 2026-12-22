@@ -1,6 +1,6 @@
 import { addContextMenuItem } from "@api/ContextMenu";
 import { sendGatewayPayload } from "@api/Gateway";
-import { definePluginSettings } from "@api/Settings";
+import { definePluginSettings, Settings } from "@api/Settings";
 import * as Storage from "@api/Storage";
 import { PresenceStore } from "@api/Stores";
 import { readClipboard } from "@utils/clipboard";
@@ -26,6 +26,10 @@ interface IgnoredActivity {
 
 const IDS_KEY = "idsList";
 let active = false;
+/** What Phoenix last sent before the filter, so an activity can come back. */
+let lastActivities: Record<string, any>[] | undefined;
+/** What recalculateActivities sent, until its presence comes past the filter. */
+let ownActivities: string | undefined;
 let removeMenu: (() => void) | null = null;
 
 function getIdsRaw(): string {
@@ -93,7 +97,9 @@ function recalculateActivities(): void {
     if (!active) return;
     const st = PresenceStore.getStatus();
     const status = st?.status || "online";
-    const filtered = (Array.isArray(st?.activities) ? st.activities : []).filter(a => !isActivityIgnored(a));
+    const all: Record<string, any>[] = lastActivities ?? (Array.isArray(st?.activities) ? st.activities : []);
+    const filtered = all.filter(a => !isActivityIgnored(a));
+    ownActivities = JSON.stringify(filtered);
     try {
         sendGatewayPayload(3, {
             status,
@@ -103,10 +109,13 @@ function recalculateActivities(): void {
         });
     } catch {
         // Gateway may not be connected yet.
+        ownActivities = undefined;
     }
 }
 
 function findCustomRpcCandidateId(): string | null {
+    const { appID } = Settings.plugins.CustomRPC ?? {};
+    if (typeof appID === "string" && appID) return appID;
     const activities = PresenceStore.getStatus()?.activities;
     if (Array.isArray(activities)) {
         for (const act of activities) {
@@ -278,13 +287,21 @@ definePlugin({
 
     stop() {
         active = false;
+        lastActivities = undefined;
+        ownActivities = undefined;
         removeMenu?.();
         removeMenu = null;
     },
 
     gatewaySendBefore: {
         PRESENCE_UPDATE(d: Record<string, any>) {
-            if (!Array.isArray(d?.activities) || d.activities.length === 0) return;
+            if (!Array.isArray(d?.activities)) return;
+            // Our own presence is already filtered, it must not replace what Phoenix and other plugins sent.
+            if (ownActivities === JSON.stringify(d.activities)) {
+                ownActivities = undefined;
+                return;
+            }
+            lastActivities = d.activities;
             const kept = d.activities.filter((act: Record<string, any>) => !isActivityIgnored(act));
             if (kept.length !== d.activities.length) {
                 d.activities = kept;

@@ -1,25 +1,18 @@
 import { NavContextMenuPatchCallback } from "@api/ContextMenu";
 import { definePluginSettings } from "@api/Settings";
-import { registerStyle } from "@api/Styles";
 import { Devs } from "@utils/constants";
+import { imageLensShown, setImageLens } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const ZOOM_MARKERS = [1, 5, 10, 20, 30, 40, 50] as const;
 const SIZE_MARKERS = [50, 100, 250, 500, 750, 1000] as const;
 const SPEED_MARKERS = [0.1, 0.5, 1, 2, 3, 4, 5] as const;
 
-let unregisterStyle: (() => void) | null = null;
-let running = false;
 let sessionZoom: number | null = null;
 let sessionSize: number | null = null;
 
-function getCurrentZoom(): number {
-    return sessionZoom ?? (Number(settings.store.zoom) || 2);
-}
-
-function getCurrentSize(): number {
-    return sessionSize ?? (Number(settings.store.size) || 100);
-}
+const getCurrentZoom = () => sessionZoom ?? (Number(settings.store.zoom) || 2);
+const getCurrentSize = () => sessionSize ?? (Number(settings.store.size) || 100);
 
 function nextMarker(current: number, markers: readonly number[]): number {
     for (const m of markers) {
@@ -28,53 +21,26 @@ function nextMarker(current: number, markers: readonly number[]): number {
     return markers[0];
 }
 
-function buildLensCss(): string {
-    const size = Math.max(50, Math.min(1000, getCurrentSize()));
-    const zoom = Math.max(1, Math.min(50, getCurrentZoom()));
-    return `:root {
-    --vc-imgzoom-size: ${size}px;
-    --vc-imgzoom-zoom: ${zoom};
-}
-.vc-imgzoom-lens {
-    position: absolute;
-    inset: 0;
-    z-index: 9999;
-    border: 2px solid grey;
-    margin: -2px;
-    border-radius: ${settings.store.square ? "0" : "50%"};
-    overflow: hidden;
-    cursor: none;
-    box-shadow: inset 0 0 10px 2px grey;
-    filter: drop-shadow(0 0 2px grey);
-    pointer-events: none;
-}
-.vc-imgzoom-square {
-    border-radius: 0;
-}
-.vc-imgzoom-nearest-neighbor > .vc-imgzoom-image {
-    image-rendering: pixelated;
-}
-.vc-image-metadata {
-    position: absolute;
-    top: 0;
-    right: 0;
-    background: rgb(0 0 0 / 60%);
-    color: white;
-    padding: 4px 8px;
-    font-size: 12px;
-    z-index: 10;
-    pointer-events: none;
-}
-.vc-image-wrapper {
-    position: relative;
-    display: inline-block;
-}`;
+/** patches/image_zoom.rs draws the lens, over the picture in Phoenix's media viewer. */
+function refresh(): void {
+    setImageLens?.({
+        zoom: getCurrentZoom(),
+        size: getCurrentSize(),
+        square: settings.store.square,
+        nearest: settings.store.nearestNeighbour,
+    });
 }
 
-function refreshStyle() {
-    if (!running) return;
-    unregisterStyle?.();
-    unregisterStyle = registerStyle("vc-image-zoom", buildLensCss());
+function setZoom(zoom: number): void {
+    sessionZoom = Math.min(Math.max(zoom, 1), 50);
+    if (settings.store.saveZoomValues) settings.store.zoom = sessionZoom;
+    refresh();
+}
+
+function setSize(size: number): void {
+    sessionSize = Math.min(Math.max(size, 50), 1000);
+    if (settings.store.saveZoomValues) settings.store.size = sessionSize;
+    refresh();
 }
 
 const settings = definePluginSettings({
@@ -92,13 +58,13 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Use Nearest Neighbour Interpolation when scaling images",
         default: false,
-        onChange: refreshStyle,
+        onChange: refresh,
     },
     square: {
         type: OptionType.BOOLEAN,
         description: "Make the lens square",
         default: false,
-        onChange: refreshStyle,
+        onChange: refresh,
     },
     zoom: {
         description: "Zoom of the lens",
@@ -108,7 +74,7 @@ const settings = definePluginSettings({
         default: 2,
         onChange() {
             sessionZoom = null;
-            refreshStyle();
+            refresh();
         },
     },
     size: {
@@ -119,7 +85,7 @@ const settings = definePluginSettings({
         default: 100,
         onChange() {
             sessionSize = null;
-            refreshStyle();
+            refresh();
         },
     },
     zoomSpeed: {
@@ -128,7 +94,6 @@ const settings = definePluginSettings({
         markers: SPEED_MARKERS,
         stickToMarkers: false,
         default: 0.5,
-        onChange: refreshStyle,
     },
 });
 
@@ -153,30 +118,12 @@ const imageContextMenuPatch: NavContextMenuPatchCallback = children => {
         {
             id: "vc-zoom",
             label: `Zoom (${getCurrentZoom().toFixed(1)}x)`,
-            onClick() {
-                const next = nextMarker(getCurrentZoom(), ZOOM_MARKERS);
-                if (settings.store.saveZoomValues) {
-                    sessionZoom = null;
-                    settings.store.zoom = next;
-                } else {
-                    sessionZoom = next;
-                }
-                refreshStyle();
-            },
+            onClick: () => setZoom(nextMarker(getCurrentZoom(), ZOOM_MARKERS)),
         },
         {
             id: "vc-size",
             label: `Lens Size (${Math.round(getCurrentSize())}px)`,
-            onClick() {
-                const next = nextMarker(getCurrentSize(), SIZE_MARKERS);
-                if (settings.store.saveZoomValues) {
-                    sessionSize = null;
-                    settings.store.size = next;
-                } else {
-                    sessionSize = next;
-                }
-                refreshStyle();
-            },
+            onClick: () => setSize(nextMarker(getCurrentSize(), SIZE_MARKERS)),
         },
         {
             id: "vc-zoom-speed",
@@ -200,16 +147,28 @@ definePlugin({
         "image-context": imageContextMenuPatch,
     },
 
-    start() {
-        running = true;
-        refreshStyle();
-    },
+    start: refresh,
 
     stop() {
-        running = false;
         sessionZoom = null;
         sessionSize = null;
-        unregisterStyle?.();
-        unregisterStyle = null;
+        setImageLens?.(null);
+    },
+
+    gateway: {
+        // As in Vencord every hold starts from the settings.
+        "equicord:mouseup"({ button }: Equicord.MouseEvent) {
+            if (button !== 0 || sessionZoom === null && sessionSize === null) return;
+            sessionZoom = null;
+            sessionSize = null;
+            refresh();
+        },
+        "equicord:wheel"({ deltaY, deltaMode, shift }: Equicord.WheelEvent) {
+            if (!imageLensShown?.()) return;
+            // A notch is 100 pixels in the browser Vencord's numbers are for.
+            const scrolled = (deltaMode === 1 ? Math.sign(deltaY) * 100 : deltaY) * (settings.store.invertScroll ? -1 : 1) * settings.store.zoomSpeed;
+            if (shift) setSize(getCurrentSize() + scrolled);
+            else setZoom(getCurrentZoom() + scrolled / 100);
+        },
     },
 });

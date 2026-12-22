@@ -3,7 +3,7 @@ import { Devs, EquicordDevs } from "@utils/constants";
 import { getDebugInfo } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
-const DEFAULT_FMT = "{equicordIcon} Equicord {equicordVersion} ({equicordHash})";
+const DEFAULT_FMT = "{equicordIcon} Okcord {equicordVersion} ({equicordHash})";
 
 let formatError: string | null = null;
 
@@ -40,11 +40,11 @@ const settingVariables = [
     "{buildNumber} - Discord build number (e.g. 123456)",
     "{buildHash} - Discord build hash (e.g. 123456789)",
     "",
-    "Equicord Variables:",
-    "{equicordIcon} - Equicord icon",
-    "{equicordVersion} - Version of Equicord (e.g. 1.0.0)",
-    "{equicordHash} - Equicord build hash (e.g. 123456789)",
-    "{equicordPlatform} - Platform Equicord is running on (e.g. Dev Build)",
+    "Okcord Variables:",
+    "{equicordIcon} - Okcord icon",
+    "{equicordVersion} - Version of Okcord (e.g. 1.0.0)",
+    "{equicordHash} - Okcord build hash (e.g. 123456789)",
+    "{equicordPlatform} - Platform Okcord is running on (e.g. Dev Build)",
     "",
     "Equibop Specific Variables:",
     "{equibopHash} - Equibop build hash (e.g. 123456789)",

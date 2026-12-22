@@ -21,7 +21,7 @@ const settings = definePluginSettings({
         description: "Where to show the game activity toggle button",
         options: [
             { label: "Next to Mute/Deafen", value: "PANEL", default: true },
-            { label: "Equicord Toolbox", value: "TOOLBOX" },
+            { label: "Okcord Toolbox", value: "TOOLBOX" },
         ],
         onChange: registerButton,
         hidden: () => !Settings.plugins.EquicordToolbox?.enabled,

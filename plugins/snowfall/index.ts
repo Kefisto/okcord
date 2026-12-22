@@ -49,7 +49,7 @@ definePlugin({
             children: [
                 { type: "heading", title: "Information" },
                 { type: "text", text: "This plugin adds a christmas-y snowfall effect on top of Discord's interface. You can change the type of snow in the settings below." },
-                { type: "text", text: "NOTE: While on most computers this plugin will not impact performance any more than your average Equicord extension, it may cause some lag on lower end systems." },
+                { type: "text", text: "NOTE: While on most computers this plugin will not impact performance any more than your average Okcord extension, it may cause some lag on lower end systems." },
             ],
         };
     },

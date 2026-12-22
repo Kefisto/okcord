@@ -67,6 +67,9 @@ definePlugin({
                             gap: 8,
                             align: "center",
                             children: [
+                                channel.icon
+                                    ? { type: "image", src: `https://cdn.discordapp.com/channel-icons/${channel.id}/${channel.icon}.webp?size=64`, size: 24, radius: 12 }
+                                    : { type: "icon", icon: "icons/Friends.svg", size: 24, color: "muted" },
                                 { type: "button", id: `mutual-gdm-${channel.id}`, label: getGroupDMName(channel), size: "small", action: `open:${channel.id}` },
                                 { type: "text", text: `${recipientIds(channel).length + 1} Members`, color: "muted" },
                             ],

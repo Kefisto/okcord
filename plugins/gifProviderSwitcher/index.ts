@@ -1,9 +1,11 @@
 import { addGifPickerButton, updateGifPickerButton } from "@api/GifPicker";
 import { RestAPI } from "@api/RestAPI";
-import { definePluginSettings } from "@api/Settings";
+import { isPluginEnabled } from "@api/PluginManager";
+import { definePluginSettings, migratePluginSettings, Settings } from "@api/Settings";
 import * as Storage from "@api/Storage";
 import { getLegacyUserSetting } from "@api/UserSettings";
 import { Devs } from "@utils/constants";
+import { insertTextIntoChatInputBox } from "@utils/discord";
 import { log } from "@utils/Logger";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
@@ -93,7 +95,8 @@ function getGiphyLang(): string {
 }
 
 function selectedProviders(): Provider[] {
-    const saved = Storage.get<Provider | Provider[]>("provider", ["tenor"]);
+    // Vencord keeps its one choice in the settings.
+    const saved = Storage.get<Provider | Provider[] | undefined>("provider") ?? Settings.plugins?.GifProviderSwitcher?.provider ?? "tenor";
     const configured = Array.isArray(saved) ? saved : [saved];
     const valid = new Set<string>(providerOptions.map(o => o.value));
     const ordered: Provider[] = [];
@@ -474,6 +477,11 @@ async function onPickerAction(event: Equicord.UiClickEvent): Promise<void> {
         return;
     }
     const term = pickerQuery.trim();
+    if (isPluginEnabled("GifPaste")) {
+        insertTextIntoChatInputBox(`${item.url} `);
+        registerShare(item, term);
+        return;
+    }
     try {
         const res = await RestAPI.post({ url: "/channels/" + channelId + "/messages", body: { content: item.url } });
         if (!res.ok) throw new Error("GIF send failed");
@@ -514,6 +522,7 @@ const settings = definePluginSettings({
     },
 });
 
+migratePluginSettings("GifProviderSwitcher", "TenorGifSearch");
 definePlugin({
     name: "GifProviderSwitcher",
     description: "Allows you to use Tenor or Giphy GIF search instead of Klipy",

@@ -2,6 +2,7 @@ import { addChatBarButton, removeChatBarButton } from "@api/ChatButtons";
 import { definePluginSettings } from "@api/Settings";
 import { DraftStore, DraftType, SelectedChannelStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { hideLimitBanner } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const BUTTON_ID = "vc-charCounter-counter";
@@ -14,6 +15,8 @@ const settings = definePluginSettings({
     },
 });
 
+let selected = 0;
+
 function syncCounter(channelId = SelectedChannelStore.getChannelId()) {
     const text = channelId ? DraftStore.getDraft(channelId, DraftType.ChannelMessage) : "";
     if (!text) {
@@ -25,7 +28,7 @@ function syncCounter(channelId = SelectedChannelStore.getChannelId()) {
     const color = !settings.store.colorEffects || percentage < 50 ? "muted" : percentage < 75 ? "warn" : percentage < 90 ? "#f57731" : "danger";
     addChatBarButton(BUTTON_ID, {
         chat: "main",
-        node: { type: "text", text: `${text.length}/${charMax}`, size: 12, color },
+        node: { type: "text", text: `${selected ? `${selected}/` : ""}${text.length}/${charMax}`, size: 12, color },
     });
 }
 
@@ -38,16 +41,24 @@ definePlugin({
     settings,
 
     start() {
+        hideLimitBanner?.(true);
         syncCounter();
     },
 
     stop() {
+        hideLimitBanner?.(false);
+        selected = 0;
         removeChatBarButton(BUTTON_ID);
     },
 
     gateway: {
         "equicord:draft-change"({ channelId }: { channelId: string; }) {
             if (channelId === SelectedChannelStore.getChannelId()) syncCounter(channelId);
+        },
+        "equicord:draft-selection"({ channelId, selected: text }: { channelId: string; selected: string; }) {
+            if (channelId !== SelectedChannelStore.getChannelId() || selected === text.length) return;
+            selected = text.length;
+            syncCounter(channelId);
         },
         "equicord:channel-select"({ channelId }: { channelId: string; }) {
             syncCounter(channelId);

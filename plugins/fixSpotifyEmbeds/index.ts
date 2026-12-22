@@ -1,8 +1,8 @@
 import { definePluginSettings } from "@api/Settings";
 import { Devs } from "@utils/constants";
+import { setEmbedScript } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
-const SPOTIFY_AUDIO_RE = /^https?:\/\/(?:[^/]+\.)?(?:spotify\.com|scdn\.co|spotifycdn\.com)(?:\/|$)/i;
 
 const settings = definePluginSettings({
     volume: {
@@ -11,8 +11,21 @@ const settings = definePluginSettings({
         markers: [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100],
         stickToMarkers: false,
         default: 10,
+        onChange: install,
     },
 });
+
+/** Phoenix plays Spotify embeds in a web view, embeds opened from now on get the volume. */
+function install(): void {
+    setEmbedScript?.("FixSpotifyEmbeds", `(() => {
+    if (location.origin !== "https://open.spotify.com" || !location.pathname.startsWith("/embed/")) return;
+    const { play } = Audio.prototype;
+    Audio.prototype.play = function () {
+        this.volume = ${Math.min(Math.max(Number(settings.store.volume) || 0, 0), 100) / 100};
+        return play.apply(this, arguments);
+    };
+})();`);
+}
 
 definePlugin({
     name: "FixSpotifyEmbeds",
@@ -22,7 +35,9 @@ definePlugin({
     isVencord: true,
     settings,
 
-    audioProcessor(data) {
-        if (SPOTIFY_AUDIO_RE.test(data.audio)) data.volume = Number(settings.store.volume ?? 10);
+    start: install,
+
+    stop() {
+        setEmbedScript?.("FixSpotifyEmbeds", null);
     },
 });

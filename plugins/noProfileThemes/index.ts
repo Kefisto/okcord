@@ -103,6 +103,14 @@ definePlugin({
         selfId = null;
     },
 
+    rewriteHistory: true,
+
+    onProfileResponse(profile) {
+        if (profile.user?.id === currentSelfId()) return;
+        const changed = [profile.user_profile, profile.guild_member_profile, profile.guild_member].filter(stripProfileObject).length;
+        if (stripUserTheme(profile.user) || changed) return profile;
+    },
+
     gatewayBefore: {
         READY(data: Record<string, any>) {
             if (typeof data?.user?.id === "string") selfId = data.user.id;

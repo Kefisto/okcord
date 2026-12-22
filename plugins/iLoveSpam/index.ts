@@ -1,3 +1,4 @@
+import { migratePluginSettings } from "@api/Settings";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
@@ -57,6 +58,7 @@ function scrubUsers(users: any): boolean {
     return changed;
 }
 
+migratePluginSettings("ILoveSpam", "iLoveSpam");
 definePlugin({
     name: "ILoveSpam",
     description: "Do not hide messages from 'likely spammers'",
@@ -64,6 +66,7 @@ definePlugin({
     isVencord: true,
     tags: ["Utility", "Chat"],
 
+    rewriteHistory: true,
     gatewayBefore: {
         MESSAGE_CREATE(data: any) {
             if (scrubMessage(data)) return data;

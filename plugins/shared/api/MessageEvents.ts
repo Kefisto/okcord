@@ -44,3 +44,12 @@ export function removeMessageClickListener(listener: MessageClickListener) {
     clickListeners.get(listener)?.();
     return clickListeners.delete(listener);
 }
+
+/** Phoenix keeps a cancelled send as a failed message under its nonce. This takes it away. */
+export function removeCancelledMessage(channelId: string, { nonce }: MessageObject) {
+    try {
+        equicord.gateway.dispatch("MESSAGE_DELETE", { id: nonce, channel_id: channelId });
+    } catch {
+        // Without it the message only stays as a failed one.
+    }
+}

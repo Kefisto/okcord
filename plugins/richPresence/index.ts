@@ -245,7 +245,7 @@ async function pollJellyfin(report?: (message: string, success?: boolean) => voi
 
     const headers = {
         Accept: "application/json",
-        Authorization: `MediaBrowser Client="Equicord", Device="Discord Phoenix", DeviceId="equicord-rich-presence", Version="1.0", Token="${apiKey}"`,
+        Authorization: `MediaBrowser Client="Okcord", Device="Discord Phoenix", DeviceId="equicord-rich-presence", Version="1.0", Token="${apiKey}"`,
     };
     const res = await fetch(`${baseUrl}/Sessions`, { headers });
     if (!res.ok) {

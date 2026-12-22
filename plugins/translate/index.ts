@@ -1,6 +1,6 @@
 import { addChatBarButton, updateChatBarButton } from "@api/ChatButtons";
 import { findGroupChildrenByChildId, NavContextMenuPatchCallback } from "@api/ContextMenu";
-import { addMessageAccessoryButton } from "@api/MessageAccessories";
+import { updateMessage } from "@api/MessageUpdater";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { MessageStore } from "@api/Stores";
@@ -33,8 +33,10 @@ interface TranslationResult {
     sourceLanguage: string;
 }
 
-const MAX_ACCESSORIES = 100;
-const translationAccessories = new Map<string, () => void>();
+const MAX_TRANSLATIONS = 100;
+const translations = new Map<string, TranslationResult>();
+/** Sends whose translation can only start once Phoenix has their whole body, by nonce. */
+const waitingSends = new Set<string>();
 let running = false;
 let shownDeeplQuotaToast = false;
 
@@ -279,7 +281,7 @@ function setAutoTranslate(active: boolean) {
             ],
         });
         const modal = openModal({
-            title: "Equicord Auto-Translate Enabled",
+            title: "Okcord Auto-Translate Enabled",
             size: "md",
             body: body(),
             footer: [
@@ -308,59 +310,49 @@ function getMessageContent(message: Record<string, any>): string | undefined {
         || message.embeds?.find((embed: { type: string }) => embed.type === "auto_moderation_message")?.description;
 }
 
-const messageCtxPatch: NavContextMenuPatchCallback = (children, { channelId, messageId }) => {
+const messageCtxPatch: NavContextMenuPatchCallback = (children, { channelId, messageId, selectedText }) => {
     const message = channelId && messageId ? MessageStore.getMessage(channelId, messageId) : undefined;
-    if (message && !getMessageContent(message)) return;
+    if (!selectedText && message && !getMessageContent(message)) return;
     const group = findGroupChildrenByChildId("copy-text", children);
     if (!group) return;
     group.splice(group.findIndex(row => row.id === "copy-text") + 1, 0, {
         id: "vc-trans",
         label: "Translate",
         icon: ICON,
-        onClick: translateMessage,
+        onClick: event => translateMessage(event, selectedText),
     } as Equicord.ContextMenuRow);
 };
 
-async function translateMessage(event: Equicord.UiClickEvent) {
+async function translateMessage(event: Equicord.UiClickEvent, selectedText?: string) {
     const { channelId, messageId } = event;
     if (!channelId || !messageId) return;
     try {
-        const message = await getContextMessage(event);
-        if (!message) return;
-        const text = getMessageContent(message);
+        const message = selectedText ? undefined : await getContextMessage(event);
+        const text = selectedText || message && getMessageContent(message);
         if (!text?.trim()) return;
         const result = await translateTextWithMeta(text, settings.store.receivedInput, settings.store.receivedOutput);
         if (!running) return;
-        const existing = translationAccessories.get(messageId);
-        if (existing) {
-            existing();
-            translationAccessories.delete(messageId);
-        }
-        if (translationAccessories.size >= MAX_ACCESSORIES) {
-            const oldest = translationAccessories.keys().next().value;
-            if (oldest !== undefined) {
-                translationAccessories.get(oldest)?.();
-                translationAccessories.delete(oldest);
-            }
-        }
-        const dispose = addMessageAccessoryButton(
-            `translation-${messageId}`,
-            {
-                icon: ICON,
-                label: `Translated from ${result.sourceLanguage}`,
-                text: result.text,
-                tooltip: "Click to dismiss translation",
-                onClick() {
-                    dispose();
-                    translationAccessories.delete(messageId);
-                },
-            },
-            messageId,
-        );
-        translationAccessories.set(messageId, dispose);
+        translations.delete(messageId);
+        if (translations.size >= MAX_TRANSLATIONS) translations.delete(translations.keys().next().value!);
+        translations.set(messageId, result);
+        updateMessage(channelId, messageId);
     } catch (error) {
         showTranslationError(error);
     }
+}
+
+function sendTranslated(url: string, body: Record<string, any>) {
+    translateTextWithMeta(body.content, settings.store.sentInput, settings.store.sentOutput)
+        .catch(error => {
+            showTranslationError(error);
+            return { text: body.content as string };
+        })
+        .then(({ text }) => RestAPI.post({ url, body: { ...body, content: text } }))
+        .catch(showTranslationError);
+}
+
+function dismiss(channelId: string, messageId: string) {
+    if (translations.delete(messageId)) updateMessage(channelId, messageId);
 }
 
 definePlugin({
@@ -382,9 +374,29 @@ definePlugin({
             return {
                 label: "Translate",
                 icon: ICON,
-                onClick: translateMessage,
+                onClick: event => translateMessage(event),
             };
         },
+    },
+
+    renderMessageAccessory({ messageId }) {
+        const translation = translations.get(messageId);
+        if (!translation) return null;
+        return {
+            type: "stack",
+            gap: 2,
+            children: [
+                { type: "row", gap: 6, children: [{ type: "icon", icon: ICON, size: 16 }, { type: "text", text: translation.text, size: 15 }] },
+                {
+                    type: "row",
+                    gap: 6,
+                    children: [
+                        { type: "text", text: `(translated from ${translation.sourceLanguage})`, color: "muted" },
+                        { type: "button", id: "translation-dismiss", label: "Dismiss", variant: "secondary", size: "small", action: "dismiss" },
+                    ],
+                },
+            ],
+        };
     },
 
     start() {
@@ -406,35 +418,25 @@ definePlugin({
         clearTimeout(tooltipTimer);
         tooltipTimer = undefined;
         removeSlots.splice(0).forEach(remove => remove());
-        for (const dispose of translationAccessories.values()) {
-            dispose();
-        }
-        translationAccessories.clear();
+        translations.clear();
+        waitingSends.clear();
     },
 
     gateway: {
-        MESSAGE_DELETE(data: Record<string, any>) {
-            const id = typeof data?.id === "string" ? data.id : "";
-            if (!id) return;
-            const dispose = translationAccessories.get(id);
-            if (dispose) {
-                dispose();
-                translationAccessories.delete(id);
+        "equicord:extension-click"(event: Equicord.UiClickEvent) {
+            if (event.slot === "message_accessory" && event.owner === "Translate" && event.action === "dismiss" && event.channelId && event.messageId) {
+                dismiss(event.channelId, event.messageId);
             }
         },
-        MESSAGE_DELETE_BULK(data: Record<string, any>) {
-            if (!Array.isArray(data?.ids)) return;
-            for (const id of data.ids) {
-                const key = String(id);
-                const dispose = translationAccessories.get(key);
-                if (dispose) {
-                    dispose();
-                    translationAccessories.delete(key);
-                }
-            }
+        MESSAGE_DELETE(data: { id: string; }) {
+            translations.delete(data.id);
+        },
+        MESSAGE_DELETE_BULK(data: { ids: string[]; }) {
+            for (const id of data.ids) translations.delete(id);
         },
     },
 
+    // A translation takes longer than a send may wait, so the send is cancelled and goes out again translated.
     onBeforeMessageSend(channelId, message, options) {
         if (!settings.store.autoTranslate || !message.content.trim() || message.content.startsWith("/")) return;
         if (settings.store.showAutoTranslateTooltip) {
@@ -442,19 +444,23 @@ definePlugin({
             clearTimeout(tooltipTimer);
             tooltipTimer = setTimeout(refreshButton, 2000);
         }
-        const translated = translateTextWithMeta(message.content, settings.store.sentInput, settings.store.sentOutput);
         if (options.uploads.length || options.messageReference || options.stickerIds.length || message.tts) {
-            return translated.then(result => {
-                message.content = result.text;
-            }).catch(showTranslationError);
+            // The request has what is missing here, such as whether the reply pings.
+            if (waitingSends.size >= 32) waitingSends.delete(waitingSends.values().next().value!);
+            waitingSends.add(String(message.nonce));
+            return;
         }
-        void translated.catch(error => {
-            showTranslationError(error);
-            return { text: message.content };
-        }).then(({ text }) => RestAPI.post({
-            url: `/channels/${channelId}/messages`,
-            body: { content: text, flags: message.flags ?? 0, ...(message.nonce ? { nonce: message.nonce } : {}) },
-        })).catch(showTranslationError);
+        sendTranslated(`/channels/${channelId}/messages`, {
+            content: message.content, flags: message.flags ?? 0, ...(message.nonce ? { nonce: message.nonce } : {}),
+        });
+        return { cancel: true };
+    },
+
+    onBeforeRestRequest(request) {
+        const nonce = request.body?.nonce;
+        if (request.method !== "POST" || nonce === undefined || !waitingSends.size || !/^\/channels\/\d+\/messages(?:\?|$)/.test(request.url)) return;
+        if (!waitingSends.delete(String(nonce)) || typeof request.body.content !== "string") return;
+        sendTranslated(request.url, request.body);
         return { cancel: true };
     },
 });

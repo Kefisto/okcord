@@ -1,19 +1,30 @@
-import { addContextMenuItem } from "@api/ContextMenu";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
-import { ChannelStore } from "@api/Stores";
+import { MessageStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
-import { confirmAction } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
-const DEFAULT_WELCOME_STICKER_ID = "749054660769218631";
+const GreetMode = { Greet: "Greet", NormalMessage: "Message" } as const;
+const USER_JOIN = 7;
+const MOST_STICKERS = 3;
+
+/** Phoenix's own list for "Wave to say hi!". */
+const WELCOME_STICKERS = [
+    { id: "749054660769218631", label: "Wumpus" },
+    { id: "751606379340365864", label: "Nelly" },
+    { id: "754108890559283200", label: "Clyde" },
+    { id: "781291131828699156", label: "Choco" },
+    { id: "816087792291282944", label: "Doggo" },
+    { id: "819128604311027752", label: "Peach" },
+];
 
 const settings = definePluginSettings({
     greetMode: {
         type: OptionType.SELECT,
         options: [
-            { label: "Greet (you can only greet 3 times)", value: "Greet", default: true },
-            { label: "Normal Message (you can greet spam)", value: "Message" },
+            { label: "Greet (you can only greet 3 times)", value: GreetMode.Greet, default: true },
+            { label: "Normal Message (you can greet spam)", value: GreetMode.NormalMessage },
         ],
         description: "Choose the greet mode",
     },
@@ -22,48 +33,46 @@ const settings = definePluginSettings({
     unholyMultiGreetEnabled?: boolean;
 }>();
 
-const cleanups: (() => void)[] = [];
-let active = false;
-
-function readConfiguredChoices(): string[] {
-    const raw = settings.store.multiGreetChoices as unknown;
-    const list = Array.isArray(raw)
-        ? raw.map(v => String(v).trim()).filter(Boolean)
-        : typeof raw === "string"
-            ? raw.split(/[\s,]+/).map(v => v.trim()).filter(Boolean)
-            : [];
-    const deduped = [...new Set(list)];
-    return deduped.length ? deduped : [DEFAULT_WELCOME_STICKER_ID];
+function choices(): string[] {
+    const { multiGreetChoices } = settings.store;
+    return Array.isArray(multiGreetChoices)
+        ? WELCOME_STICKERS.map(({ id }) => id).filter(id => multiGreetChoices.includes(id)).slice(0, MOST_STICKERS)
+        : [];
 }
 
-function sendStickers(channelId: string, stickerIds: string[], replyId?: string) {
-    const ids = [...new Set(stickerIds.map(id => id.trim()).filter(Boolean))];
-    const normalMessage = settings.store.greetMode === "Message" || ids.length > 1;
-    const limit = settings.store.unholyMultiGreetEnabled ? 3 : 1;
-    if (!ids.length || ids.length > limit || ids.some(id => !/^\d{17,20}$/.test(id))) return;
-    const isReplyGreet = !normalMessage && Boolean(replyId);
-    const guildId = ChannelStore.getChannel(channelId)?.guild_id;
-    const messageReference = replyId && normalMessage
-        ? {
-            type: 0,
-            channel_id: channelId,
-            message_id: replyId,
-            ...(guildId ? { guild_id: guildId } : {}),
-        }
-        : undefined;
-    const url = normalMessage
-        ? `/channels/${channelId}/messages`
-        : isReplyGreet
-            ? `/channels/${channelId}/messages/${replyId}/greet`
-            : `/channels/${channelId}/greet`;
-    const body = isReplyGreet
-        ? { sticker_ids: ids }
-        : {
-            ...(normalMessage ? { content: "", tts: false } : {}),
-            sticker_ids: ids,
-            ...(messageReference ? { message_reference: messageReference, allowed_mentions: { parse: [], replied_user: true } } : {}),
-        };
-    void RestAPI.post({ url, body });
+function greet(channelId: string, messageId: string, guildId: string | undefined, stickers: string[]): void {
+    if (!stickers.length) return;
+    const body = {
+        sticker_ids: stickers,
+        message_reference: { channel_id: channelId, message_id: messageId, ...(guildId ? { guild_id: guildId } : {}) },
+    };
+    const asMessage = settings.store.greetMode === GreetMode.NormalMessage || stickers.length > 1;
+    void RestAPI.post({
+        url: `/channels/${channelId}/${asMessage ? "messages" : "greet"}`,
+        body: asMessage ? { content: "", tts: false, ...body } : body,
+    }).catch(() => showToast?.("Could not send the sticker.", "danger"));
+}
+
+function multiGreet(send: (stickers: string[]) => void): Equicord.ContextMenuChildItem {
+    const chosen = choices();
+    return {
+        id: "unholy-multi-greet",
+        label: "Unholy Multi-Greet",
+        children: [
+            ...WELCOME_STICKERS.map(({ id, label }) => ({
+                id: `multi-greet-${id}`,
+                label,
+                checked: chosen.includes(id),
+                disabled: !chosen.includes(id) && chosen.length >= MOST_STICKERS,
+                onClick() {
+                    const current = choices();
+                    settings.store.multiGreetChoices = current.includes(id) ? current.filter(other => other !== id) : [...current, id];
+                },
+            })),
+            { type: "separator" as const },
+            { id: "multi-greet-submit", label: "Send Greets", disabled: !chosen.length, onClick: () => send(choices()) },
+        ],
+    };
 }
 
 definePlugin({
@@ -74,31 +83,29 @@ definePlugin({
     isVencord: true,
     settings,
 
-    start() {
-        active = true;
-        cleanups.push(
-            addContextMenuItem("message", {
-                id: "greet-with-sticker",
-                label: "Reply with greet sticker",
+    contextMenus: {
+        // A right click on the button opens the menu of its message.
+        "message-actions"(children, { channelId, guildId, messageId }) {
+            const message = channelId && messageId ? MessageStore.getMessage(channelId, messageId) : undefined;
+            if (message?.type !== USER_JOIN) return;
+            const send = (stickers: string[]) => greet(message.channel_id, message.id, guildId, stickers);
+            children.unshift([{
+                id: "greet-sticker-picker",
+                label: "Greet Stickers",
                 icon: "icons/Sticker.svg",
-                onClick(event) {
-                    const { channelId, messageId } = event;
-                    if (!channelId || !messageId) return;
-                    const choices = readConfiguredChoices();
-                    const toSend = settings.store.unholyMultiGreetEnabled ? choices.slice(0, 3) : [choices[0]];
-                    confirmAction({
-                        title: "Reply with greet sticker",
-                        body: `Send greet sticker${toSend.length > 1 ? "s" : ""} (${settings.store.greetMode} mode)?\n${toSend.join(", ")}`,
-                        confirmText: "Send sticker",
-                        onConfirm() { if (active) sendStickers(channelId, toSend, messageId); },
-                    });
-                },
-            }),
-        );
-    },
-
-    stop() {
-        active = false;
-        while (cleanups.length) cleanups.pop()?.();
+                children: [
+                    ...Object.values(GreetMode).map(mode => ({
+                        id: `greet-mode-${mode}`,
+                        label: mode,
+                        radio: true,
+                        checked: settings.store.greetMode === mode,
+                        onClick: () => { settings.store.greetMode = mode; },
+                    })),
+                    { type: "separator" },
+                    ...WELCOME_STICKERS.map(({ id, label }) => ({ id: `greet-${id}`, label, onClick: () => send([id]) })),
+                    ...settings.store.unholyMultiGreetEnabled ? [{ type: "separator" as const }, multiGreet(send)] : [],
+                ],
+            }]);
+        },
     },
 });

@@ -1,7 +1,9 @@
 import { addContextMenuItem } from "@api/ContextMenu";
+import { addGatewayListener, sendGatewayPayload } from "@api/Gateway";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, GuildStore, PermissionStore, UserStore } from "@api/Stores";
+import { getUserSetting } from "@api/UserSettings";
 import { copyToClipboard } from "@utils/clipboard";
 import { Devs, PermissionsBits } from "@utils/constants";
 import { openModal } from "@utils/modal";
@@ -19,6 +21,9 @@ const settings = definePluginSettings({
         ],
     },
 });
+
+const REQUEST_GUILD_MEMBERS = 8;
+const MOST_REQUESTED = 100;
 
 const cleanups: (() => void)[] = [];
 
@@ -42,6 +47,52 @@ function formatRoleColor(role: Record<string, any>): string | null {
     return `#${(num & 0xffffff).toString(16).padStart(6, "0")}`;
 }
 
+const nameOf = (member: Record<string, any>) => member.nick || member.user?.global_name || member.user?.username;
+
+async function showMembers({ guild, guildId, role }: RoleTarget): Promise<void> {
+    const names = new Map<string, string | undefined>();
+    for (const member of guild.members ?? []) {
+        const id = member?.user?.id ?? member?.user_id;
+        if (id && (role.id === guildId || member.roles?.includes(role.id))) names.set(id, nameOf(member));
+    }
+    // Discord names at most a hundred members, and none for @everyone.
+    const { body } = await RestAPI.get<string[]>({ url: `/guilds/${guildId}/roles/${role.id}/member-ids` }).catch(() => ({ body: [] }));
+    for (const id of Array.isArray(body) ? body : []) {
+        const user = UserStore.getUser(id);
+        if (!names.get(id)) names.set(id, user?.global_name || user?.username);
+    }
+
+    const content = () => {
+        const rows = [...names].map(([userId, name]) => ({ userId, name: name ?? userId })).sort((a, b) => a.name.localeCompare(b.name));
+        return {
+            title: `${role.name} (${rows.length})`,
+            body: { type: "scroll" as const, maxHeight: 380, children: rows.map(row => ({ type: "user_mention" as const, ...row })) },
+        };
+    };
+    const unknown = [...names].filter(([, name]) => !name).map(([id]) => id).slice(0, MOST_REQUESTED);
+    let stopListening: (() => void) | undefined;
+    const modal = openModal({ ...content(), onClose: () => stopListening?.() });
+    if (!unknown.length) return;
+    stopListening = addGatewayListener("GUILD_MEMBERS_CHUNK", chunk => {
+        if (chunk.guild_id !== guildId) return;
+        let found = false;
+        for (const member of chunk.members ?? []) {
+            if (!names.has(member.user?.id)) continue;
+            names.set(member.user.id, nameOf(member));
+            found = true;
+        }
+        if (found) modal.update(content());
+    });
+    sendGatewayPayload(REQUEST_GUILD_MEMBERS, { guild_id: guildId, user_ids: unknown, limit: 0 });
+}
+
+/** Phoenix opens the menu of a role in developer mode only. */
+function enableDeveloperMode(): void {
+    const developerMode = getUserSetting<boolean>("appearance", "developerMode");
+    // READY asks again when the settings are not loaded yet.
+    if (equicord.userSettings.getProto() && developerMode && !developerMode.getSetting()) void developerMode.updateSetting(true).catch(() => {});
+}
+
 definePlugin({
     name: "BetterRoleContext",
     description: "Adds options to copy role color / edit role / view role icon when right clicking roles in the user profile or in the member list",
@@ -51,6 +102,7 @@ definePlugin({
     settings,
 
     start() {
+        enableDeveloperMode();
         cleanups.push(
             addContextMenuItem("dev-context", {
                 icon: "icons/Pencil.svg",
@@ -111,47 +163,14 @@ definePlugin({
                     const target = roleTarget(context);
                     if (!target) return null;
                     return {
-                        async onClick() {
-                            const members: Record<string, any>[] = Array.isArray(target.guild.members) ? target.guild.members : [];
-                            const cachedById = new Map<string, string>();
-                            for (const m of members) {
-                                const uid = String(m?.user?.id ?? m?.user_id ?? "");
-                                if (!uid) continue;
-                                const label = m.nick || m.user?.global_name || m.user?.username || uid;
-                                if (String(target.role.id) === target.guildId || (Array.isArray(m.roles) && m.roles.map(String).includes(String(target.role.id)))) {
-                                    cachedById.set(uid, label);
-                                }
-                            }
-
-                            try {
-                                const res = await RestAPI.get<string[]>({
-                                    url: `/guilds/${target.guildId}/roles/${target.role.id}/member-ids`,
-                                });
-                                if (res.ok && Array.isArray(res.body)) {
-                                    for (const rawId of res.body) {
-                                        const uid = String(rawId);
-                                        if (!cachedById.has(uid)) {
-                                            const u = UserStore.getUser(uid);
-                                            cachedById.set(uid, u?.global_name || u?.username || uid);
-                                        }
-                                    }
-                                }
-                            } catch {}
-
-                            const rows = [...cachedById].sort((a, b) => a[1].localeCompare(b[1]));
-                            openModal({
-                                title: `${target.role.name} (${rows.length})`,
-                                body: {
-                                    type: "scroll", maxHeight: 380,
-                                    children: rows.map(([userId, name]) => ({ type: "user_mention", userId, name })),
-                                },
-                            });
-                        },
+                        onClick: () => void showMembers(target),
                     };
                 },
             }),
         );
     },
+
+    gateway: { READY: enableDeveloperMode },
 
     stop() {
         while (cleanups.length) cleanups.pop()?.();

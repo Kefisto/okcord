@@ -14,45 +14,59 @@ const Engines: Record<string, string> = {
     ImgOps: "https://imgops.com/start?url=",
 };
 
-const searchMenu: NavContextMenuPatchCallback = (children, { navId, channelId, messageId, attachmentId }) => {
-    if (!channelId || !messageId) return;
-    const message = MessageStore.getMessage(channelId, messageId);
-    if (!message) return;
-    const attachments = message.attachments ?? [];
-    const attachment = attachmentId
-        ? attachments.find((item: any) => item.id === attachmentId)
-        : attachments.length === 1 ? attachments[0] : undefined;
-    if (attachmentId && !attachment) return;
-    if (attachment && !attachment.content_type?.startsWith("image/") && !/\.(png|jpe?g|gif|webp|avif|bmp)$/i.test(attachment.filename)) return;
+const IMAGE_NAME = /\.(png|jpe?g|gif|webp|avif|bmp)$/i;
+const IMAGE_LINK = /https?:\/\/\S+\.(?:png|jpe?g|gif|webp|avif|bmp)(?:\?\S*)?/gi;
+const MOST_IMAGES = 10;
 
-    const embed = !attachments.length && message.embeds?.length === 1 ? message.embeds[0] : undefined;
-    const image = attachment ?? embed?.image ?? embed?.thumbnail;
-    const src = image?.url ?? image?.proxy_url ?? (!attachments.length && message.content?.trim().match(/^https?:\/\/\S+\.(?:png|jpe?g|gif|webp|avif|bmp)(?:\?\S*)?$/i)?.[0]);
-    if (typeof src !== "string" || !/^https?:\/\//i.test(src)) return;
+/** The addresses of a message's pictures. Phoenix only says which one a menu is for when it is an attachment. */
+function images(message: Record<string, any>, attachmentId?: string): string[] {
+    const shown = message.message_snapshots?.[0]?.message ?? message;
+    const attachments = (shown.attachments ?? []).filter((item: any) => !attachmentId || item.id === attachmentId);
+    if (attachmentId && !attachments.length) return [];
+    const found: unknown[] = attachments
+        .filter((item: any) => item.content_type?.startsWith("image/") || IMAGE_NAME.test(item.filename))
+        .map((item: any) => item.url ?? item.proxy_url);
+    if (!attachmentId) {
+        for (const embed of shown.embeds ?? []) {
+            const image = embed.image ?? embed.thumbnail;
+            found.push(image?.url ?? image?.proxy_url);
+        }
+        if (!found.length) found.push(...shown.content?.match(IMAGE_LINK) ?? []);
+    }
+    return [...new Set(found.filter((src): src is string => typeof src === "string" && /^https?:\/\//i.test(src)))].slice(0, MOST_IMAGES);
+}
 
-    const group = findGroupChildrenByChildId(navId === "message" ? "copy-link" : "copy-native-link", children);
-    if (!group && navId === "message") return;
+function searchItem(src: string, id: string, label: string): Equicord.ContextMenuChildItem {
     const encoded = encodeURIComponent(src);
-    (group ?? children).push({
-        id: "search-image",
-        label: "Search Image",
+    return {
+        id,
+        label,
         children: [
             ...Object.entries(Engines).map(([engine, url]) => ({
-                id: `search-image-${engine}`,
+                id: `${id}-${engine}`,
                 label: engine,
                 onClick() {
                     openExternal?.(url + encoded);
                 },
             })),
             {
-                id: "search-image-all",
+                id: `${id}-all`,
                 label: "All",
                 onClick() {
                     for (const url of Object.values(Engines)) openExternal?.(url + encoded);
                 },
             },
         ],
-    });
+    };
+}
+
+const searchMenu: NavContextMenuPatchCallback = (children, { navId, channelId, messageId, attachmentId }) => {
+    const message = channelId && messageId ? MessageStore.getMessage(channelId, messageId) : undefined;
+    const found = message ? images(message, attachmentId) : [];
+    if (!found.length) return;
+    const group = findGroupChildrenByChildId(navId === "message" ? "copy-link" : "copy-native-link", children);
+    if (!group && navId === "message") return;
+    found.forEach((src, i) => (group ?? children).push(searchItem(src, i ? `search-image-${i + 1}` : "search-image", found.length > 1 ? `Search Image ${i + 1}` : "Search Image")));
 };
 
 definePlugin({

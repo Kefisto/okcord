@@ -1,10 +1,10 @@
 import { addContextMenuItem } from "@api/ContextMenu";
 import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
-import { GuildStore, MessageStore } from "@api/Stores";
+import { FrecencyStore, GuildStore, MessageStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { confirmAction, openModal } from "@utils/modal";
-import { showToast } from "@utils/native";
+import { setFavoriteEmojisFirst, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const ALIAS_KEY = "FavoriteEmojiFirst_aliases";
@@ -86,6 +86,11 @@ function extractEmojiFromSource(source: string): { target: string; suggestedAlia
         };
     }
     return null;
+}
+
+function applyFavorites(): void {
+    const emojis = FrecencyStore.getCurrentValue()?.favoriteEmojis;
+    if (emojis) setFavoriteEmojisFirst?.(emojis);
 }
 
 const settings = definePluginSettings({
@@ -238,6 +243,9 @@ definePlugin({
     async start() {
         active = true;
         const runId = ++currentRunId;
+        void FrecencyStore.load().then(() => {
+            if (active && runId === currentRunId) applyFavorites();
+        }).catch(() => {});
         const saved = await DataStore.get<Record<string, any>>(UPSTREAM_ALIAS_KEY)
             ?? await DataStore.get<Record<string, any>>(ALIAS_KEY);
         if (!active || runId !== currentRunId) return;
@@ -319,10 +327,15 @@ definePlugin({
     stop() {
         active = false;
         currentRunId++;
+        setFavoriteEmojisFirst?.(null);
         while (cleanups.length) cleanups.pop()?.();
         aliasMap = {};
         draftAlias = "";
         draftEmoji = "";
+    },
+
+    gateway: {
+        USER_SETTINGS_PROTO_UPDATE: applyFavorites,
     },
 
     onBeforeMessageSend(_channelId, message) {

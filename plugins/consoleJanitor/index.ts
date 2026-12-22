@@ -26,26 +26,31 @@ function loadAllowLevels(): AllowLevels {
     return { ...DEFAULT_LEVELS, ...settings.store.allowLevel };
 }
 
+// Kept for imports and exports. Nothing in Phoenix reads them, so they are not shown.
 const settings = definePluginSettings({
     disableLoggers: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Disables Discords loggers",
         default: false,
         restartNeeded: true,
     },
     disableSpotifyLogger: {
+        hidden: true,
         type: OptionType.BOOLEAN,
         description: "Disable the Spotify logger, which leaks account information and access token",
         default: true,
         restartNeeded: true,
     },
     whitelistedLoggers: {
+        hidden: true,
         type: OptionType.STRING,
         description: "Semicolon (;) separated list of loggers to allow even if others are hidden",
         default: "GatewaySocket; Routing/Utils",
         multiline: true,
     },
     allowLevel: {
+        hidden: true,
         type: OptionType.COMPONENT,
         default: DEFAULT_LEVELS as Partial<AllowLevels>,
         displayName: "Filter List",
@@ -80,7 +85,7 @@ const settings = definePluginSettings({
 
 definePlugin({
     name: "ConsoleJanitor",
-    description: "Disables annoying console messages/errors",
+    description: "Disables annoying console messages/errors. Does nothing in Phoenix, which has no browser console.",
     tags: ["Developers", "Console", "Utility"],
     authors: [Devs.Nuckyz, Devs.sadan],
     isVencord: true,

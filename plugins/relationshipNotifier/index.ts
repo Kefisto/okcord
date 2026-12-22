@@ -8,6 +8,7 @@ import { GuildStore } from "@api/Stores";
 import { getCachedUser } from "@api/Users";
 import { Devs } from "@utils/constants";
 import { log } from "@utils/Logger";
+import { openUserProfile } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -84,7 +85,12 @@ const selfRemovedRoles = new Set<string>();
 function notify(text: string, userId?: string, iconUrl?: string) {
     const user = userId && getCachedUser(userId);
     const icon = iconUrl ?? (user && user.avatar ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png` : undefined);
-    showNotification({ title: "Relationship Notifier", body: text, icon });
+    showNotification({
+        title: "Relationship Notifier",
+        body: text,
+        icon,
+        onClick: userId && openUserProfile ? () => void openUserProfile?.(userId) : undefined,
+    });
     if (settings.store.notices) showNotice({ message: text, color: "WARNING" });
 }
 

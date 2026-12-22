@@ -1,7 +1,16 @@
+import { canvas, decode, encodeGif } from "@api/Images";
+import { removeCancelledMessage } from "@api/MessageEvents";
+import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, GuildStore, PermissionStore, UserStore } from "@api/Stores";
 import { Devs, PermissionsBits } from "@utils/constants";
+import { insertTextIntoChatInputBox } from "@utils/discord";
+import { log } from "@utils/Logger";
+import { openModal, showAlert } from "@utils/modal";
+import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
+import { uploadFiles } from "@utils/upload";
+import { keepTheme, loadThemes, restoreTheme } from "./clientTheme";
 
 const mediaSizes = [16, 32, 48, 56, 64, 96, 128, 160, 256, 512, 1024] as const;
 const DEFAULT_EMOJI_SIZE = 48;
@@ -14,6 +23,10 @@ const FAKE_NITRO_GIF_STICKER_RE = /\/attachments\/\d+?\/\d+?\/(\d+?)\.gif/;
 const HYPERLINK_RE = /\[.+?\]\((https?:\/\/.+?)\)/;
 const HYPERLINK_ONLY_RE = new RegExp(`^${HYPERLINK_RE.source}$`);
 const TOKEN_OR_LINK_RE = /\[[^\]]+\]\((https?:\/\/[^)\s]+)\)|(https?:\/\/\S+)/g;
+
+const APNG = 2;
+const MOST_GIF_PIXELS = 4096 * 4096;
+const NITRO = 2;
 
 interface CachedStickerInfo {
     name: string;
@@ -142,13 +155,17 @@ function formatHyperlink(name: string, url: string, useHyperlink: boolean): stri
     return `[${label}](${url})`;
 }
 
+function hasPermission(channelId: string, permission: bigint): boolean {
+    const channel = ChannelStore.getChannel(channelId);
+    return !channel?.guild_id || PermissionStore.can(permission, channel);
+}
+
 function rewriteEmojis(channelId: string, content: string): string {
     if (!settings.store.enableEmojiBypass) return content;
     const guildId = channelToGuild.get(channelId) ?? ChannelStore.getChannel(channelId)?.guild_id;
     const localEmojis = guildId ? guildEmojis.get(guildId) : undefined;
     const size = Number(settings.store.emojiSize) || DEFAULT_EMOJI_SIZE;
-    const channel = ChannelStore.getChannel(channelId);
-    const hasExternalEmojiPerms = !channel || channel.type === 1 || channel.type === 3 || PermissionStore.can(PermissionsBits.USE_EXTERNAL_EMOJIS, channel);
+    const hasExternalEmojiPerms = hasPermission(channelId, PermissionsBits.USE_EXTERNAL_EMOJIS);
 
     return content.replace(CUSTOM_EMOJI_RE, (full, animated: string, name: string, id: string, offset: number, origStr: string) => {
         const isAnimated = animated === "a";
@@ -170,6 +187,83 @@ function rewriteEmojis(channelId: string, content: string): string {
         const after = getWordBoundary(origStr, offset + full.length);
         return `${before}${formatHyperlink(name, url.toString(), settings.store.useEmojiHyperLinks)}${after}`;
     });
+}
+
+/** The sticker a message would need Nitro or a permission for. */
+function fakeSticker(channelId: string, id: string): CachedStickerInfo | null {
+    if (!settings.store.enableStickerBypass) return null;
+    const info = stickerInfo.get(id);
+    // Stickers of a pack are free, and so are the ones we do not know.
+    if (!info || info.pack_id) return null;
+    const guildId = channelToGuild.get(channelId) ?? ChannelStore.getChannel(channelId)?.guild_id;
+    const usable = canUseStickers() && hasPermission(channelId, PermissionsBits.USE_EXTERNAL_STICKERS) || guildId && info.guild_id === guildId;
+    return info.available !== false && usable ? null : info;
+}
+
+function stickerLink(id: string, info: CachedStickerInfo): string {
+    const url = new URL(`https://media.discordapp.net/stickers/${id}.${info.format_type === 4 ? "gif" : "png"}`);
+    url.searchParams.set("size", String(Number(settings.store.stickerSize) || DEFAULT_STICKER_SIZE));
+    url.searchParams.set("name", info.name);
+    url.searchParams.set("lossless", "true");
+    return formatHyperlink(info.name, url.toString(), settings.store.useStickerHyperLinks);
+}
+
+/** Discord shows no embed for an animated PNG, so the sticker goes out as a gif. */
+async function animatedSticker(id: string): Promise<Uint8Array> {
+    const response = await fetch(`https://media.discordapp.net/stickers/${id}.png`);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const frames = await decode(await response.bytes());
+    const wanted = Number(settings.store.stickerSize) || DEFAULT_STICKER_SIZE;
+    const size = Math.min(wanted, Math.floor(Math.sqrt(MOST_GIF_PIXELS / frames.length)));
+    const scaled: Equicord.ImageFrame[] = [];
+    for (const image of frames) {
+        const scale = size / Math.max(image.width, image.height);
+        const frame = await canvas(size, size, [{ image, x: 0, y: 0, width: Math.max(Math.round(image.width * scale), 1), height: Math.max(Math.round(image.height * scale), 1) }]);
+        scaled.push({ ...frame, delay: image.delay });
+    }
+    return encodeGif(scaled);
+}
+
+async function sendAnimatedSticker(channelId: string, id: string, content: string, reference: Equicord.OutgoingMessage["messageReference"]): Promise<void> {
+    try {
+        const attachments = await uploadFiles(channelId, [{ name: `${id}.gif`, bytes: await animatedSticker(id) }]);
+        await RestAPI.post({ url: `/channels/${channelId}/messages`, body: { content, attachments, ...(reference && { message_reference: reference }) } });
+    } catch (e) {
+        log.error("Failed to send an animated sticker", e);
+        showToast?.("Failed to send the animated sticker.", "critical");
+    }
+}
+
+/** Links without the permission to embed them stay plain links, so ask first. */
+function askWithoutEmbeds(original: string, send: () => Promise<unknown>): void {
+    // Closing the modal ourselves does not run onClose.
+    const restore = () => {
+        if (original) insertTextIntoChatInputBox(original);
+    };
+    const modal = openModal({
+        title: "Hold on!",
+        size: "sm",
+        body: {
+            type: "text",
+            text: "You are trying to send/edit a message that contains a FakeNitro emoji or sticker, however you do not have permissions to embed links in the current channel. Are you sure you want to send this message? Your FakeNitro items will appear as a link only.",
+        },
+        footer: [
+            { label: "Cancel", variant: "secondary", action: "cancel" },
+            { label: "Send Anyway", variant: "primary", action: "send" },
+        ],
+        onAction(action) {
+            modal.close();
+            if (action !== "send") return restore();
+            send().catch(() => showToast?.("Failed to send the message.", "critical"));
+        },
+        onClose: restore,
+    });
+}
+
+function needsEmbedNotice(channelId: string): boolean {
+    const channel = ChannelStore.getChannel(channelId);
+    const permissions = channel?.guild_id && PermissionStore.computePermissions(channel);
+    return !settings.store.disableEmbedPermissionCheck && typeof permissions === "bigint" && (permissions & PermissionsBits.EMBED_LINKS) === 0n;
 }
 
 function transformIncomingMessage(msg: Record<string, any>): boolean {
@@ -350,6 +444,24 @@ function recordGuild(g: Record<string, any>): void {
     if (stickers) recordGuildStickers(g.id, stickers);
 }
 
+/** Phoenix refuses stickers that are locked behind boosts. fakeSticker still knows them, `recordGuildStickers` ran first. */
+function unlockStickers(stickers: any): boolean {
+    if (!settings.store.enableStickerBypass || !Array.isArray(stickers)) return false;
+    let changed = false;
+    for (const sticker of stickers) {
+        if (sticker?.available !== false) continue;
+        sticker.available = true;
+        changed = true;
+    }
+    return changed;
+}
+
+const spoofsPremium = () => settings.store.enableEmojiBypass || settings.store.enableStickerBypass || settings.store.enableStreamQualityBypass;
+
+function restoreClientTheme(userId: string | undefined, settingsProto: unknown, partial: boolean): string | null {
+    return realPremiumType !== NITRO && userId && typeof settingsProto === "string" ? restoreTheme(userId, settingsProto, partial) : null;
+}
+
 function markSoundboardAvailable(data: any): boolean {
     if (!data || typeof data !== "object") return false;
     let changed = false;
@@ -376,6 +488,7 @@ definePlugin({
     settings,
 
     start() {
+        void loadThemes();
         if (originalPremiumType !== null) {
             realPremiumType = originalPremiumType;
             capturedRealPremium = true;
@@ -407,14 +520,6 @@ definePlugin({
     },
 
     gateway: {
-        READY(data: { guilds?: Record<string, any>[]; }) {
-            if (Array.isArray(data?.guilds)) {
-                for (const g of data.guilds) recordGuild(g);
-            }
-        },
-        GUILD_CREATE(g: Record<string, any>) {
-            recordGuild(g);
-        },
         GUILD_DELETE(g: { id?: string; }) {
             if (typeof g?.id !== "string") return;
             const prev = guildEmojis.get(g.id);
@@ -434,11 +539,6 @@ definePlugin({
                 recordGuildEmojis(data.guild_id, data.emojis);
             }
         },
-        GUILD_STICKERS_UPDATE(data: { guild_id?: string; stickers?: any[]; }) {
-            if (typeof data?.guild_id === "string" && Array.isArray(data.stickers)) {
-                recordGuildStickers(data.guild_id, data.stickers);
-            }
-        },
         CHANNEL_CREATE(ch: { id?: string; guild_id?: string; }) {
             if (typeof ch?.id === "string" && typeof ch?.guild_id === "string") {
                 channelToGuild.set(ch.id, ch.guild_id);
@@ -456,12 +556,42 @@ definePlugin({
             originalPremiumType = incoming;
             realPremiumType = incoming;
             capturedRealPremium = true;
-            if (settings.store.enableStreamQualityBypass && data?.user && !incoming) {
-                data.user.premium_type = 2;
-                didSpoofPremium = true;
-                return data;
+            let changed = false;
+            for (const guild of Array.isArray(data?.guilds) ? data.guilds : []) {
+                recordGuild(guild);
+                changed = unlockStickers(guild?.stickers) || changed;
             }
-            didSpoofPremium = false;
+            const proto = restoreClientTheme(data?.user?.id, data?.user_settings_proto, false);
+            if (proto) {
+                data.user_settings_proto = proto;
+                changed = true;
+            }
+            didSpoofPremium = Boolean(spoofsPremium() && data?.user && incoming !== NITRO);
+            if (didSpoofPremium) data.user.premium_type = NITRO;
+            if (changed || didSpoofPremium) return data;
+        },
+        GUILD_CREATE(guild: Record<string, any>) {
+            recordGuild(guild);
+            if (unlockStickers(guild?.stickers)) return guild;
+        },
+        GUILD_STICKERS_UPDATE(data: Record<string, any>) {
+            if (typeof data?.guild_id !== "string" || !Array.isArray(data.stickers)) return;
+            recordGuildStickers(data.guild_id, data.stickers);
+            if (unlockStickers(data.stickers)) return data;
+        },
+        USER_SETTINGS_PROTO_UPDATE(data: Record<string, any>) {
+            if (data?.settings?.type !== 1) return;
+            const proto = restoreClientTheme(UserStore.getCurrentUser()?.id, data.settings.proto, data.partial === true);
+            if (!proto) return;
+            data.settings.proto = proto;
+            return data;
+        },
+        "equicord:settings-response"(response: Record<string, any>) {
+            if (!response.url?.startsWith("/users/@me/settings-proto/1")) return;
+            const proto = restoreClientTheme(UserStore.getCurrentUser()?.id, response.body?.settings, false);
+            if (!proto) return;
+            response.body.settings = proto;
+            return response;
         },
         USER_UPDATE(data: Record<string, any>) {
             if (!data || typeof data !== "object") return;
@@ -471,8 +601,8 @@ definePlugin({
                 originalPremiumType = data.premium_type;
                 realPremiumType = data.premium_type;
                 capturedRealPremium = true;
-                if (settings.store.enableStreamQualityBypass && !data.premium_type) {
-                    data.premium_type = 2;
+                if (spoofsPremium() && data.premium_type !== NITRO) {
+                    data.premium_type = NITRO;
                     didSpoofPremium = true;
                     return data;
                 }
@@ -502,22 +632,58 @@ definePlugin({
         },
     },
 
-    onBeforeMessageSend(channelId, message) {
-        if (typeof message.content !== "string") return;
-        if (message.content.trim().startsWith("/")) return;
-        if (message.content.includes("<")) {
-            message.content = rewriteEmojis(channelId, message.content);
-        }
+    rewriteHistory(message) {
+        if (transformIncomingMessage(message)) return message;
     },
 
-    onBeforeMessageEdit(channelId, _messageId, message) {
-        if (typeof message.content === "string" && message.content.includes("<")) {
-            message.content = rewriteEmojis(channelId, message.content);
+    onBeforeMessageSend(channelId, message, options) {
+        if (typeof message.content !== "string" || message.content.trim().startsWith("/")) return;
+        const original = message.content;
+        const content = original.includes("<") ? rewriteEmojis(channelId, original) : original;
+        const [stickerId] = options.stickerIds;
+        const sticker = stickerId ? fakeSticker(channelId, stickerId) : null;
+        const alone = !options.uploads.length;
+
+        if (sticker?.format_type === APNG && alone) {
+            removeCancelledMessage(channelId, message);
+            if (hasPermission(channelId, PermissionsBits.ATTACH_FILES)) {
+                void sendAnimatedSticker(channelId, stickerId, content, message.messageReference);
+            } else {
+                showAlert("Hold on!", "You cannot send this message because it contains an animated FakeNitro sticker, and you do not have permissions to attach files in the current channel. Please remove the sticker to proceed.");
+            }
+            return { cancel: true };
         }
+        if ((sticker || content !== original) && alone && needsEmbedNotice(channelId)) {
+            const link = sticker ? stickerLink(stickerId, sticker) : "";
+            const body = {
+                content: `${content}${getWordBoundary(content, content.length - 1)}${link}`.trim(),
+                nonce: message.nonce,
+                ...(message.messageReference && { message_reference: message.messageReference }),
+            };
+            removeCancelledMessage(channelId, message);
+            askWithoutEmbeds(original, () => RestAPI.post({ url: `/channels/${channelId}/messages`, body }));
+            return { cancel: true };
+        }
+        message.content = content;
+    },
+
+    onBeforeMessageEdit(channelId, messageId, message) {
+        if (typeof message.content !== "string" || !message.content.includes("<")) return;
+        const content = rewriteEmojis(channelId, message.content);
+        if (content !== message.content && needsEmbedNotice(channelId)) {
+            askWithoutEmbeds("", () => RestAPI.patch({ url: `/channels/${channelId}/messages/${messageId}`, body: { content } }));
+            return { cancel: true };
+        }
+        message.content = content;
     },
 
     onBeforeRestRequest(req) {
-        if (!settings.store.enableStickerBypass) return;
+        if (req.method === "PATCH" && req.url.startsWith("/users/@me/settings-proto/1")) {
+            const userId = UserStore.getCurrentUser()?.id;
+            const kept = realPremiumType !== NITRO && userId && typeof req.body?.settings === "string" ? keepTheme(userId, req.body.settings) : null;
+            if (kept) req.body.settings = kept;
+            return;
+        }
         if (req.method !== "POST") return;
         const chMatch = req.url.match(/^\/channels\/(\d+)\/messages(?:\?|$)/);
         if (!chMatch) return;
@@ -526,33 +692,14 @@ definePlugin({
         if (!Array.isArray(ids) || ids.length === 0) return;
 
         const channelId = chMatch[1];
-        const currentGuildId = channelToGuild.get(channelId) ?? ChannelStore.getChannel(channelId)?.guild_id;
-        const size = Number(settings.store.stickerSize) || DEFAULT_STICKER_SIZE;
-        const channel = ChannelStore.getChannel(channelId);
-        const hasExternalStickerPerms = !channel || channel.type === 1 || channel.type === 3 || PermissionStore.can(PermissionsBits.USE_EXTERNAL_STICKERS, channel);
-
         const keptIds: string[] = [];
         const links: string[] = [];
 
         for (const rawId of ids) {
             const id = String(rawId);
-            const info = stickerInfo.get(id);
-            // Unknown IDs (e.g. standard free Discord pack stickers) and pack stickers must not be rewritten into 404 PNG links.
-            if (!info || info.pack_id) {
-                keptIds.push(id);
-                continue;
-            }
-            if (info.available !== false && ((canUseStickers() && hasExternalStickerPerms) || (currentGuildId && info.guild_id === currentGuildId))) {
-                keptIds.push(id);
-                continue;
-            }
-
-            const ext = info.format_type === 4 ? "gif" : "png";
-            const url = new URL(`https://media.discordapp.net/stickers/${id}.${ext}`);
-            url.searchParams.set("size", String(size));
-            url.searchParams.set("name", info.name ?? "sticker");
-            url.searchParams.set("lossless", "true");
-            links.push(formatHyperlink(info.name ?? "sticker", url.toString(), settings.store.useStickerHyperLinks));
+            const info = fakeSticker(channelId, id);
+            if (info) links.push(stickerLink(id, info));
+            else keptIds.push(id);
         }
 
         if (links.length === 0) return;

@@ -17,7 +17,7 @@ const settings = definePluginSettings({
     watermark: {
         type: OptionType.STRING,
         description: "Custom watermark text (max 32 characters)",
-        default: "Made with Equicord",
+        default: "Made with Okcord",
     },
     grayscale: {
         type: OptionType.BOOLEAN,

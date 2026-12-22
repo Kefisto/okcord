@@ -1,13 +1,14 @@
 import { definePluginSettings } from "@api/Settings";
 import { Devs } from "@utils/constants";
+import { setColoredNamesWithDots } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
     bothStyles: {
         type: OptionType.BOOLEAN,
         description: "Show both role dot and coloured names",
-        restartNeeded: true,
         default: false,
+        onChange: (both: boolean) => setColoredNamesWithDots?.(both),
     },
     copyRoleColorInProfilePopout: {
         type: OptionType.BOOLEAN,
@@ -24,4 +25,12 @@ definePlugin({
     authors: [Devs.Ven, Devs.AutumnVN],
     isVencord: true,
     settings,
+
+    start() {
+        setColoredNamesWithDots?.(settings.store.bothStyles);
+    },
+
+    stop() {
+        setColoredNamesWithDots?.(false);
+    },
 });

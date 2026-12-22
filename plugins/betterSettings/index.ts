@@ -16,12 +16,14 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         default: true,
         restartNeeded: true,
+        hidden: true,
     },
     eagerLoad: {
         description: "Removes the loading delay when opening the menu for the first time",
         type: OptionType.BOOLEAN,
         default: true,
         restartNeeded: true,
+        hidden: true,
     },
 });
 

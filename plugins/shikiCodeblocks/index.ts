@@ -2,6 +2,7 @@ import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
 import { registerStyle, unregisterStyle } from "@api/Styles";
 import { Devs } from "@utils/constants";
+import { log } from "@utils/Logger";
 import definePlugin, { OptionType } from "@utils/types";
 
 const SHIKI_REPO = "shikijs/textmate-grammars-themes";
@@ -102,93 +103,105 @@ function resolveThemeUrl(override?: { theme?: string; customTheme?: string; }): 
     return themes.DarkPlus;
 }
 
-function hexToRgba(hex: string, opacityPercent: number): string {
-    let clean = hex.trim().replace(/^#/, "");
-    const alpha = Math.max(0, Math.min(100, opacityPercent)) / 100;
-    if (clean.length === 3 || clean.length === 4) {
-        clean = clean.slice(0, 3).split("").map(c => c + c).join("");
-    }
-    if (clean.length === 6 || clean.length === 8) {
-        const r = parseInt(clean.slice(0, 2), 16);
-        const g = parseInt(clean.slice(2, 4), 16);
-        const b = parseInt(clean.slice(4, 6), 16);
-        if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
-            return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(2)})`;
-        }
-    }
-    return hex;
+// Phoenix colours code itself, with one design token per kind of word. A theme's colours go into those tokens. Each
+// takes the colour of the first scope the theme knows.
+const TOKENS: Record<string, string[]> = {
+    addition: ["markup.inserted"],
+    attribute: ["entity.other.attribute-name"],
+    builtin: ["support.function.builtin", "entity.name.function"],
+    bullet: ["punctuation.definition.list.begin.markdown", "markup.list"],
+    comment: ["comment.line"],
+    decorator: ["entity.name.function.decorator", "meta.decorator"],
+    deletion: ["markup.deleted"],
+    error: ["invalid.illegal"],
+    escape: ["constant.character.escape"],
+    keyword: ["keyword.control"],
+    link: ["markup.underline.link", "string.other.link"],
+    namespace: ["entity.name.namespace", "entity.name.type"],
+    number: ["constant.numeric.decimal"],
+    operator: ["keyword.operator"],
+    property: ["variable.other.property", "support.type.property-name"],
+    regexp: ["string.regexp"],
+    section: ["markup.heading", "entity.name.section"],
+    string: ["string.quoted.double"],
+    tag: ["entity.name.tag"],
+    title: ["entity.name.function"],
+    type: ["entity.name.type.class", "support.type", "storage.type"],
+    variable: ["variable.other.readwrite"],
+};
+
+interface Theme {
+    colors?: Record<string, string>;
+    tokenColors?: { scope?: string | string[]; settings?: { foreground?: string; }; }[];
 }
 
-const THEME_STYLE_ID = "shiki-codeblocks-theme";
-const DEVICON_STYLE_ID = "shiki-codeblocks-devicon";
-const DEVICON_CSS = `@import url("https://cdn.jsdelivr.net/gh/devicons/devicon@v2.17.0/devicon.min.css");`;
-const THEME_CACHE_KEY = "shiki-theme-cache";
-const themeCache = new Map<string, { bg: string; fg: string; accent: string; }>();
+interface Palette {
+    background: string;
+    text: string;
+    tokens: Record<string, string>;
+}
+
+const STYLE_ID = "shiki-codeblocks-theme";
+const CACHE_KEY = "shiki-palettes";
+const HEX = /^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i;
+const palettes = new Map<string, Palette>();
 let running = false;
 let loadSeq = 0;
 
-function syncDeviconStyle(mode?: string): void {
-    if (!running) return;
-    const val = mode ?? settings.store.useDevIcon ?? "GREYSCALE";
-    if (val === "DISABLED") {
-        unregisterStyle(DEVICON_STYLE_ID);
-    } else {
-        registerStyle(DEVICON_STYLE_ID, DEVICON_CSS);
+function readTheme({ colors = {}, tokenColors = [] }: Theme): Palette {
+    const text = colors["editor.foreground"] ?? tokenColors.find(({ scope }) => !scope)?.settings?.foreground ?? "#d4d4d4";
+    const rules = tokenColors.flatMap(({ scope, settings: { foreground } = {} }) => {
+        if (!scope || !foreground || !HEX.test(foreground)) return [];
+        return (Array.isArray(scope) ? scope : scope.split(",")).map(selector => ({ selector: selector.trim(), foreground }));
+    });
+    // The longest selector that starts the scope wins, the later one of two equals.
+    const colorOf = (scope: string) => {
+        let best: typeof rules[number] | undefined;
+        for (const rule of rules) {
+            if (`${scope}.`.startsWith(`${rule.selector}.`) && rule.selector.length >= (best?.selector.length ?? 0)) best = rule;
+        }
+        return best?.foreground;
+    };
+    const tokens: Record<string, string> = {};
+    for (const [token, scopes] of Object.entries(TOKENS)) {
+        tokens[token] = scopes.map(colorOf).find(color => color !== undefined) ?? text;
     }
+    return { background: colors["editor.background"] ?? "#1e1e1e", text, tokens };
 }
 
-function applyThemeStyle(palette: { bg: string; fg: string; accent: string; }, bgOpacityOverride?: number): void {
+function applyPalette({ background, text, tokens }: Palette, bgOpacity = settings.store.bgOpacity): void {
     if (!running) return;
-    const opacity = Number(bgOpacityOverride ?? settings.store.bgOpacity ?? 100);
-    const bg = hexToRgba(palette.bg, opacity);
-    const css = [
-        `:root {`,
-        `  --shiki-bg: ${bg};`,
-        `  --shiki-fg: ${palette.fg};`,
-        `  --shiki-accent: ${palette.accent};`,
-        `}`,
-        `.vc-shiki-root, .shiki-root, pre code { background-color: ${bg}; color: ${palette.fg}; }`,
-        `.vc-shiki-devicon { margin-right: 8px; user-select: none; }`,
-    ].join("\n");
-    registerStyle(THEME_STYLE_ID, css);
+    const opacity = Math.min(Math.max(Number(bgOpacity), 0), 100);
+    const variables = [
+        `--background-code: color-mix(in srgb, ${background} ${opacity}%, transparent)`,
+        `--text-code: ${text}`,
+        ...Object.entries(tokens).map(([token, color]) => `--text-code-${token}: ${color}`),
+    ];
+    registerStyle(STYLE_ID, `:root { ${variables.join("; ")}; }`);
 }
 
-async function loadAndApplyTheme(override?: { theme?: string; customTheme?: string; bgOpacity?: number; }): Promise<void> {
+async function loadTheme(override?: { theme?: string; customTheme?: string; bgOpacity?: number; }): Promise<void> {
     if (!running) return;
     const seq = ++loadSeq;
     const url = resolveThemeUrl(override);
-    const cached = themeCache.get(url);
-    if (cached) {
-        applyThemeStyle(cached, override?.bgOpacity);
-        return;
+    let palette = palettes.get(url);
+    if (!palette) {
+        const cached = await DataStore.get<Record<string, Palette>>(CACHE_KEY) ?? {};
+        palette = cached[url];
+        if (!palette) {
+            try {
+                const response = await fetch(url);
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                palette = readTheme(await response.json<Theme>());
+            } catch (e) {
+                log.error("Failed to load a theme", e);
+                return;
+            }
+            await DataStore.set(CACHE_KEY, { ...cached, [url]: palette });
+        }
+        palettes.set(url, palette);
     }
-
-    const persisted = await DataStore.get<Record<string, { bg: string; fg: string; accent: string; }>>(THEME_CACHE_KEY);
-    if (seq !== loadSeq || !running) return;
-    if (persisted?.[url]) {
-        themeCache.set(url, persisted[url]);
-        applyThemeStyle(persisted[url], override?.bgOpacity);
-        return;
-    }
-
-    try {
-        const res = await fetch(url);
-        if (!res.ok || seq !== loadSeq || !running) return;
-        const json = await res.json<any>();
-        if (seq !== loadSeq || !running) return;
-        const colors = json?.colors ?? {};
-        const palette = {
-            bg: String(colors["editor.background"] || "#1e1e1e"),
-            fg: String(colors["editor.foreground"] || "#d4d4d4"),
-            accent: String(colors["focusBorder"] || colors["textLink.foreground"] || "#007acc"),
-        };
-        themeCache.set(url, palette);
-        const nextCache = { ...(persisted ?? {}), [url]: palette };
-        void DataStore.set(THEME_CACHE_KEY, nextCache);
-        applyThemeStyle(palette, override?.bgOpacity);
-    } catch {
-        // Offline or unreachable theme URL; fall back cleanly.
-    }
+    if (seq === loadSeq) applyPalette(palette, override?.bgOpacity);
 }
 
 const settings = definePluginSettings({
@@ -197,7 +210,7 @@ const settings = definePluginSettings({
         description: "Default themes",
         options: themeOptions,
         onChange(value: string) {
-            void loadAndApplyTheme({ theme: value });
+            void loadTheme({ theme: value });
         },
         disabled() { return !!this.store.customTheme; },
     },
@@ -206,7 +219,7 @@ const settings = definePluginSettings({
         description: "A link to a custom vscode theme",
         default: "",
         onChange(value: string) {
-            void loadAndApplyTheme({ customTheme: value.trim() });
+            void loadTheme({ customTheme: value.trim() });
         },
         isValid(value: string) {
             if (!value) return true;
@@ -215,34 +228,6 @@ const settings = definePluginSettings({
         },
         placeholder: themes.MaterialCandy,
     },
-    tryDiscordHighlighter: {
-        displayName: "Try Discord's highlighter",
-        type: OptionType.SELECT,
-        description: "Use the more lightweight default Discord highlighter and theme.",
-        options: [
-            { label: "Never", value: "NEVER" },
-            { label: "Prefer Shiki instead of Discord's highlighter", value: "SECONDARY", default: true },
-            { label: "Prefer Discord's highlighter instead of Shiki", value: "PRIMARY" },
-            { label: "Always", value: "ALWAYS" },
-        ],
-    },
-    ignoredLanguages: {
-        type: OptionType.STRING,
-        description: "Comma separated list of languages to leave to Discord's default codeblocks",
-        default: "ansi",
-    },
-    useDevIcon: {
-        type: OptionType.SELECT,
-        description: "How to show language icons on codeblocks",
-        options: [
-            { label: "Disabled", value: "DISABLED" },
-            { label: "Colorless", value: "GREYSCALE", default: true },
-            { label: "Colored", value: "COLOR" },
-        ],
-        onChange(value: string) {
-            syncDeviconStyle(value);
-        },
-    },
     bgOpacity: {
         type: OptionType.SLIDER,
         description: "Background opacity",
@@ -250,7 +235,7 @@ const settings = definePluginSettings({
         stickToMarkers: false,
         default: 100,
         onChange(value: number) {
-            void loadAndApplyTheme({ bgOpacity: value });
+            void loadTheme({ bgOpacity: value });
         },
     },
 });
@@ -265,14 +250,12 @@ definePlugin({
 
     start() {
         running = true;
-        syncDeviconStyle();
-        void loadAndApplyTheme();
+        void loadTheme();
     },
 
     stop() {
         running = false;
         loadSeq++;
-        unregisterStyle(THEME_STYLE_ID);
-        unregisterStyle(DEVICON_STYLE_ID);
+        unregisterStyle(STYLE_ID);
     },
 });

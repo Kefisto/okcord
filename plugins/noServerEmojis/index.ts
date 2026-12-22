@@ -1,6 +1,9 @@
 import { definePluginSettings } from "@api/Settings";
 import { Devs } from "@utils/constants";
+import { setSuggestedServerEmojis } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
+
+const apply = (): void => setSuggestedServerEmojis?.(settings.store.shownEmojis as "onlyUnicode" | "currentServer" | "all");
 
 const settings = definePluginSettings({
     shownEmojis: {
@@ -12,6 +15,7 @@ const settings = definePluginSettings({
             { label: "Unicode emojis and server emojis from current server", value: "currentServer" },
             { label: "Unicode emojis and all server emojis (Discord default)", value: "all" },
         ],
+        onChange: apply,
     },
 });
 
@@ -23,35 +27,9 @@ definePlugin({
     tags: ["Emotes", "Servers"],
     settings,
 
-    gatewayBefore: {
-        READY(data: Record<string, any>) {
-            if (settings.store.shownEmojis !== "onlyUnicode" || !Array.isArray(data?.guilds)) return;
-            let changed = false;
-            for (const g of data.guilds) {
-                if (Array.isArray(g?.emojis) && g.emojis.length > 0) {
-                    g.emojis = [];
-                    changed = true;
-                }
-            }
-            if (changed) return data;
-        },
-        GUILD_CREATE(g: Record<string, any>) {
-            if (settings.store.shownEmojis === "onlyUnicode" && Array.isArray(g?.emojis) && g.emojis.length > 0) {
-                g.emojis = [];
-                return g;
-            }
-        },
-        GUILD_UPDATE(g: Record<string, any>) {
-            if (settings.store.shownEmojis === "onlyUnicode" && Array.isArray(g?.emojis) && g.emojis.length > 0) {
-                g.emojis = [];
-                return g;
-            }
-        },
-        GUILD_EMOJIS_UPDATE(data: Record<string, any>) {
-            if (settings.store.shownEmojis === "onlyUnicode" && Array.isArray(data?.emojis) && data.emojis.length > 0) {
-                data.emojis = [];
-                return data;
-            }
-        },
+    start: apply,
+
+    stop() {
+        setSuggestedServerEmojis?.("all");
     },
 });

@@ -2,19 +2,15 @@ import { definePluginSettings } from "@api/Settings";
 import { Devs } from "@utils/constants";
 import definePlugin, { OptionType } from "@utils/types";
 
+// Phoenix picks its quote before plugins run, patches/loading_quotes.rs reads these settings and quotes.txt.
 const settings = definePluginSettings({
-    replaceEvents: {
-        description: "Should this plugin also apply during events with special event themed quotes? (e.g. Halloween)",
-        type: OptionType.BOOLEAN,
-        default: true,
-    },
     enablePluginPresetQuotes: {
         description: "Enable the quotes preset by this plugin",
         type: OptionType.BOOLEAN,
         default: true,
     },
     enableDiscordPresetQuotes: {
-        description: "Enable Discord's preset quotes (including event quotes, during events)",
+        description: "Enable Discord's preset quotes",
         type: OptionType.BOOLEAN,
         default: false,
     },

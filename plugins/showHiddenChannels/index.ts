@@ -37,6 +37,8 @@ const settings = definePluginSettings({
         restartNeeded: true,
     },
     channelStyle: {
+        // Phoenix draws the rows itself and has no style for these.
+        hidden: true,
         description: "The style used to display hidden channels.",
         type: OptionType.SELECT,
         options: [

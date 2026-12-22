@@ -4,6 +4,7 @@ import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, GuildStore, RelationshipStore, UserStore } from "@api/Stores";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { openModal, showAlert } from "@utils/modal";
+import { openUserProfile } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { timestampFromSnowflake } from "../shared/snowflake";
 
@@ -73,6 +74,13 @@ function formatUserName(user: Record<string, any>): string {
     return String(user.global_name || user.username || user.id || "");
 }
 
+/** The open modal takes the members Phoenix asks for itself. Asking for every friend would be a bulk request. */
+let onMembers: ((guildId: string, members: Record<string, any>[]) => void) | undefined;
+
+function openImage(src: string, title: string): void {
+    openModal({ title, size: "xl", body: { type: "image", src, width: 760, height: 560 }, onAction() { } });
+}
+
 async function openGuildInfoModal(guildId: string): Promise<void> {
     const cachedGuild = GuildStore.getGuild(guildId);
     const isSnowflake = /^\d{17,20}$/.test(guildId);
@@ -126,9 +134,9 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
                 .map(rel => UserStore.getUser(String(rel.id)) ?? rel.user ?? rel),
         );
 
-    const friendsList = matchRelationships(RelationshipStore.getFriends());
-    const blockedList = matchRelationships(RelationshipStore.getBlocked());
-    const ignoredList = matchRelationships(getIgnoredRelationships());
+    let friendsList = matchRelationships(RelationshipStore.getFriends());
+    let blockedList = matchRelationships(RelationshipStore.getBlocked());
+    let ignoredList = matchRelationships(getIgnoredRelationships());
 
     const meId = UserStore.getCurrentUser()?.id ? String(UserStore.getCurrentUser()!.id) : "";
     const allGuilds = GuildStore.getGuilds();
@@ -186,6 +194,7 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
                     paddingY: 6,
                     radius: 6,
                     hover: true,
+                    ...(openUserProfile && uid ? { action: `profile:${uid}` } : {}),
                     children: [
                         { type: "avatar", userId: uid, name: uname, size: 32 },
                         {
@@ -212,7 +221,7 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
                 gap: 12,
                 paddingY: 6,
                 children: [
-                    ...(bannerUrl ? [{ type: "image", src: bannerUrl, height: 334, radius: 0 } as Equicord.UiNode] : []),
+                    ...(bannerUrl ? [{ type: "stack", hover: true, action: "banner", children: [{ type: "image", src: bannerUrl, height: 334, radius: 0 }] } as Equicord.UiNode] : []),
                     {
                         type: "row",
                         align: "center",
@@ -221,6 +230,7 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
                         radius: 8,
                         background: "surface",
                         border: true,
+                        ...(openUserProfile && ownerId ? { hover: true, action: `profile:${ownerId}` } : {}),
                         children: [
                             { type: "avatar", userId: ownerId, name: ownerName, size: 36 },
                             {
@@ -291,7 +301,7 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
                     gap: 8,
                     children: [
                         iconUrl
-                            ? { type: "image", src: iconUrl, size: 48, radius: 0 }
+                            ? { type: "stack", hover: true, action: "icon", children: [{ type: "image", src: iconUrl, size: 48, radius: 0 }] }
                             : {
                                 type: "stack",
                                 width: 48,
@@ -330,10 +340,26 @@ async function openGuildInfoModal(guildId: string): Promise<void> {
         };
     };
 
+    const update = (memberGuildId: string, members: Record<string, any>[]) => {
+        if (memberGuildId !== guildId) return;
+        for (const id of members.map(identifyMember).filter(Boolean)) memberIds.add(id);
+        friendsList = matchRelationships(RelationshipStore.getFriends());
+        blockedList = matchRelationships(RelationshipStore.getBlocked());
+        ignoredList = matchRelationships(getIgnoredRelationships());
+        modal.update({ body: buildBody() });
+    };
+    onMembers = update;
+
     const modal = openModal({
         size: "lg",
         body: buildBody(),
+        onClose() {
+            if (onMembers === update) onMembers = undefined;
+        },
         onAction(action) {
+            if (action === "icon" && iconUrl) return openImage(iconUrl.replace("size=512", "size=1024"), name);
+            if (action === "banner" && bannerUrl) return openImage(bannerUrl, name);
+            if (action.startsWith("profile:")) return void openUserProfile?.(action.slice(8), guildId);
             if (action.startsWith("tab:")) {
                 const next = action.slice(4) as TabId;
                 if (next !== currentTab) {
@@ -360,6 +386,7 @@ definePlugin({
     },
 
     stop() {
+        onMembers = undefined;
         ignoredUserIds.clear();
     },
 
@@ -369,6 +396,9 @@ definePlugin({
             if (Array.isArray(data?.relationships)) {
                 for (const rel of data.relationships) syncRelationship(rel);
             }
+        },
+        GUILD_MEMBERS_CHUNK(data: { guild_id?: string; members?: Record<string, any>[]; }) {
+            if (data?.guild_id && Array.isArray(data.members)) onMembers?.(String(data.guild_id), data.members);
         },
         RELATIONSHIP_ADD(rel: Record<string, any>) {
             syncRelationship(rel);

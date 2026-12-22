@@ -9,13 +9,19 @@ const MESSAGE_LINK_RE = /(?<!<)https?:\/\/(?:\w+\.)?discord(?:app)?\.com\/channe
 const TENOR_RE = /^https:\/\/(?:www\.)?tenor\.com\//;
 const MAX_CACHE = 300;
 const MAX_EMBEDS_PER_MESSAGE = 5;
+// Discord joins the images of up to four embeds with the same url.
+const MAX_IMAGES = 4;
+const MAX_DESCRIPTION = 4096;
+const FETCH_GAP_MS = 250;
 
 interface CachedLinkedMsg {
     authorName: string;
     authorAvatar?: string;
     content: string;
     timestamp?: string;
-    imageUrl?: string;
+    imageUrls: string[];
+    /** Files and embeds that can't be shown inside an embed, as text. */
+    rest: string[];
     guildId: string;
     channelId: string;
     messageId: string;
@@ -26,7 +32,27 @@ interface CachedLinkedMsg {
 }
 
 const messageCache = new Map<string, CachedLinkedMsg>();
-const inFlight = new Set<string>();
+const asked = new Set<string>();
+let queue: (() => Promise<void>)[] = [];
+let fetching = false;
+let running = false;
+
+async function fetchQueued(): Promise<void> {
+    if (fetching) return;
+    fetching = true;
+    for (let next = queue.pop(); next; next = queue.pop()) {
+        let wait = FETCH_GAP_MS;
+        try {
+            await next();
+        } catch (error: any) {
+            if (!running) break;
+            wait = Math.max(Number(error?.body?.retry_after) * 1000 || 5000, FETCH_GAP_MS);
+            queue.push(next);
+        }
+        await new Promise<void>(resolve => setTimeout(resolve, wait));
+    }
+    fetching = false;
+}
 
 function parseIdList(): Set<string> {
     const out = new Set<string>();
@@ -56,12 +82,18 @@ function toCachedMessage(msg: Record<string, any>, fallbackGuildId: string, fall
     const embeds: Record<string, any>[] = Array.isArray(msg.embeds) ? msg.embeds : [];
     const components: unknown[] = Array.isArray(msg.components) ? msg.components : [];
 
-    const firstImg = attachments.find(a =>
-        a?.content_type?.startsWith?.("image/") || /\.(png|jpe?g|gif|webp)$/i.test(a?.filename ?? ""),
-    );
-    const embedImg = !firstImg
-        ? embeds.find(e => e?.type === "image" && (e?.image?.url || e?.thumbnail?.url))
-        : undefined;
+    const isImage = (a: Record<string, any>) => a?.content_type?.startsWith?.("image/") || /\.(png|jpe?g|gif|webp)$/i.test(a?.filename ?? "");
+    const imageUrls = [
+        ...attachments.filter(isImage).map(a => a.url),
+        ...embeds.filter(e => e?.type === "image" || e?.type === "gifv").map(e => e.image?.url ?? e.thumbnail?.url),
+    ].filter(url => typeof url === "string").slice(0, MAX_IMAGES);
+    const rest = [
+        ...attachments.filter(a => !isImage(a)).map(a => `[${a.filename}](${a.url})`),
+        ...embeds.filter(e => e?.type !== "image" && e?.type !== "gifv").map(e => {
+            const title = e.title && (e.url ? `**[${e.title}](${e.url})**` : `**${e.title}**`);
+            return [title || e.author?.name, e.description].filter(Boolean).join("\n");
+        }),
+    ].filter(Boolean);
 
     const requiresRich = components.length > 0
         || attachments.some(a => !a?.content_type?.startsWith?.("image/"))
@@ -74,7 +106,8 @@ function toCachedMessage(msg: Record<string, any>, fallbackGuildId: string, fall
             : undefined,
         content: typeof msg.content === "string" ? msg.content : "",
         timestamp: typeof msg.timestamp === "string" ? msg.timestamp : undefined,
-        imageUrl: firstImg?.url ?? embedImg?.image?.url ?? embedImg?.thumbnail?.url,
+        imageUrls,
+        rest,
         guildId: typeof msg.guild_id === "string" ? msg.guild_id : fallbackGuildId,
         channelId: typeof msg.channel_id === "string" ? msg.channel_id : fallbackChannelId,
         messageId: String(msg.id),
@@ -105,30 +138,30 @@ function channelLocationLabel(guildId: string, channelId: string): string {
     return guildId === "@me" ? "Direct Message" : `Jump to message #${channelId}`;
 }
 
-function buildEmbed(cached: CachedLinkedMsg, linkUrl: string): Record<string, unknown> {
+function buildEmbeds(cached: CachedLinkedMsg, linkUrl: string): Record<string, unknown>[] {
     const mode = settings.store.automodEmbeds;
     const useAutomod = mode === "always" || (mode === "prefer" && !cached.requiresRich);
-    const description = cached.content || noContent(cached.attachmentsCount, cached.embedsCount);
+    const shown = [cached.content, ...useAutomod ? [] : cached.rest].filter(Boolean).join("\n\n").slice(0, MAX_DESCRIPTION);
+    const description = shown || (cached.imageUrls.length ? undefined : noContent(cached.attachmentsCount, cached.embedsCount));
     const location = channelLocationLabel(cached.guildId, cached.channelId);
+    const [image, ...images] = cached.imageUrls.map(url => ({ url }));
 
-    const embed: Record<string, unknown> = {
-        type: "rich",
-        author: {
-            name: cached.authorName,
-            ...(cached.authorAvatar ? { icon_url: cached.authorAvatar } : {}),
+    return [
+        {
+            type: "rich",
+            author: {
+                name: cached.authorName,
+                ...(cached.authorAvatar ? { icon_url: cached.authorAvatar } : {}),
+            },
+            ...(description ? { description } : {}),
+            url: linkUrl,
+            ...(cached.timestamp ? { timestamp: cached.timestamp } : {}),
+            ...(image ? { image } : {}),
+            ...(settings.store.messageBackgroundColor ? { color: 0x2b2d31 } : {}),
+            footer: { text: useAutomod ? location : `${location} · Jump to message` },
         },
-        description,
-        url: linkUrl,
-        ...(cached.timestamp ? { timestamp: cached.timestamp } : {}),
-        ...(cached.imageUrl ? { image: { url: cached.imageUrl } } : {}),
-        footer: { text: useAutomod ? location : `${location} · Jump to message` },
-    };
-
-    if (settings.store.messageBackgroundColor) {
-        embed.color = 0x2b2d31;
-    }
-
-    return embed;
+        ...images.map(image => ({ type: "rich", url: linkUrl, image })),
+    ];
 }
 
 function prefetchLinkedMessage(
@@ -140,32 +173,32 @@ function prefetchLinkedMessage(
     sourceMessageId: string,
 ): void {
     const key = `${channelId}:${messageId}`;
-    if (messageCache.has(key) || inFlight.has(key)) return;
-    inFlight.add(key);
+    // Once, also when it is gone or not yours to read.
+    if (messageCache.has(key) || asked.has(key)) return;
+    asked.add(key);
+    queue.push(async () => {
+        const { body } = await RestAPI.get<any[]>({
+            url: `/channels/${channelId}/messages`,
+            query: { limit: 1, around: messageId },
+        }).catch(error => {
+            // Thrown on, the queue waits as long as Discord asks and tries again.
+            if (error?.status === 429) throw error;
+            // Anything but "gone" and "not yours" may work the next time the link is drawn.
+            if (error?.status !== 403 && error?.status !== 404) asked.delete(key);
+            return { body: [] };
+        });
+        const found = Array.isArray(body) && body.find((m: any) => m?.id === messageId);
+        if (!found) return;
+        const cached = toCachedMessage(found, guildId, channelId);
+        storeCachedMessage(cached);
 
-    RestAPI.get<any[]>({
-        url: `/channels/${channelId}/messages`,
-        query: { limit: 1, around: messageId },
-    })
-        .then(res => {
-            const list = Array.isArray(res.body) ? res.body : [];
-            const found = list.find((m: any) => m?.id === messageId);
-            if (!found) return;
-            const cached = toCachedMessage(found, guildId, channelId);
-            storeCachedMessage(cached);
-
-            const sourceMsg = MessageStore.getMessage(sourceChannelId, sourceMessageId);
-            if (sourceMsg) {
-                const existing: any[] = Array.isArray(sourceMsg.embeds) ? sourceMsg.embeds : [];
-                if (!existing.some(e => e?.url === linkUrl)) {
-                    updateMessage(sourceChannelId, sourceMessageId, {
-                        embeds: [...existing, buildEmbed(cached, linkUrl)],
-                    });
-                }
-            }
-        })
-        .catch(() => {})
-        .finally(() => inFlight.delete(key));
+        const sourceMsg = MessageStore.getMessage(sourceChannelId, sourceMessageId);
+        const existing: any[] = Array.isArray(sourceMsg?.embeds) ? sourceMsg.embeds : [];
+        if (sourceMsg && !existing.some(e => e?.url === linkUrl)) {
+            updateMessage(sourceChannelId, sourceMessageId, { embeds: [...existing, ...buildEmbeds(cached, linkUrl)] });
+        }
+    });
+    void fetchQueued();
 }
 
 const settings = definePluginSettings({
@@ -221,6 +254,7 @@ const settings = definePluginSettings({
         onAction: action => {
             if (action === "clear") {
                 messageCache.clear();
+                asked.clear();
             }
         },
     },
@@ -234,9 +268,15 @@ definePlugin({
     tags: ["Chat", "Appearance"],
     settings,
 
+    start() {
+        running = true;
+    },
+
     stop() {
+        running = false;
         messageCache.clear();
-        inFlight.clear();
+        asked.clear();
+        queue = [];
     },
 
     gateway: {
@@ -296,7 +336,7 @@ definePlugin({
                 }
             }
 
-            if (!embeds.some(e => e?.url === linkUrl)) embeds.push(buildEmbed(cached, linkUrl));
+            if (!embeds.some(e => e?.url === linkUrl)) embeds.push(...buildEmbeds(cached, linkUrl));
         }
 
         if (embeds.length !== (msg.embeds?.length ?? 0)) updateMessage(msg.channel_id, msg.id, { embeds });

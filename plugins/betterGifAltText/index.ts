@@ -44,12 +44,13 @@ function improveGifAlt(msg: Record<string, any>): boolean {
         for (const emb of msg.embeds) {
             const isGifEmbed = emb?.type === "gifv"
                 || (emb?.type === "image" && /\.gif(?:$|\?)/i.test(String(emb.url ?? emb.image?.url ?? "")));
-            if (isGifEmbed && (!emb.title || emb.title === "GIF")) {
-                const alt = altFromUrl(emb.url || emb.video?.url || emb.image?.url || emb.thumbnail?.url);
-                if (alt) {
-                    emb.title = alt;
-                    changed = true;
-                }
+            if (!isGifEmbed) continue;
+            const alt = altFromUrl(emb.url || emb.video?.url || emb.image?.url || emb.thumbnail?.url);
+            // Phoenix takes the alt text of an embed from its pictures, not from its title.
+            for (const media of alt ? [emb.image, emb.thumbnail, emb.video] : []) {
+                if (!media || media.description && media.description !== "GIF") continue;
+                media.description = alt;
+                changed = true;
             }
         }
     }
@@ -70,6 +71,7 @@ definePlugin({
     isVencord: true,
     tags: ["Media", "Accessibility", "Customisation"],
 
+    rewriteHistory: true,
     gatewayBefore: {
         MESSAGE_CREATE(msg: Record<string, any>) {
             if (improveGifAlt(msg)) return msg;

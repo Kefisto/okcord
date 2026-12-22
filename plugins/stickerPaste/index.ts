@@ -1,9 +1,73 @@
+import { addChatBarButton, openChatBarButtonMenu, removeChatBarButton, updateChatBarButton } from "@api/ChatButtons";
+import { removeCancelledMessage } from "@api/MessageEvents";
+import { isPluginEnabled } from "@api/PluginManager";
+import { RestAPI } from "@api/RestAPI";
+import { ChannelStore, GuildStore, SelectedChannelStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 
-const DOUBLE_PICK_WINDOW_MS = 10_000;
-const stagedByChannel = new Map<string, { stickerIds: string[]; stagedAt: number }>();
+const BUTTON = "sticker-paste";
+const MESSAGES = /^\/channels\/(\d+)\/messages(?:\?|$)/;
+
+// Phoenix sends a picked sticker at once, so the send is held here and the sticker goes out with your next message.
+const held = new Map<string, string[]>();
+let shown = false;
+
+function stickerName(id: string): string {
+    for (const guild of GuildStore.getGuilds()) {
+        const sticker = guild.stickers?.find((entry: any) => entry?.id === id);
+        if (sticker) return sticker.name;
+    }
+    return "Sticker";
+}
+
+/** FakeNitro turns a sticker of another server into a link while it is sent, which a held one would get past. */
+function goesToFakeNitro(channelId: string, stickerIds: readonly string[]): boolean {
+    if (!isPluginEnabled("FakeNitro")) return false;
+    const here = ChannelStore.getChannel(channelId)?.guild_id;
+    return GuildStore.getGuilds().some(guild => guild.id !== here && guild.stickers?.some((entry: any) => stickerIds.includes(entry?.id)));
+}
+
+function release(channelId: string): void {
+    held.delete(channelId);
+    showHeld();
+}
+
+function sendNow(channelId: string): void {
+    const stickers = held.get(channelId);
+    release(channelId);
+    if (!stickers) return;
+    RestAPI.post({ url: `/channels/${channelId}/messages`, body: { content: "", sticker_ids: stickers } })
+        .catch(() => showToast?.("Failed to send the sticker.", "critical"));
+}
+
+/** A button in the message box stands for the sticker while it waits. */
+function showHeld(channelId = SelectedChannelStore.getChannelId()): void {
+    const stickers = channelId ? held.get(channelId) : undefined;
+    if (!stickers) {
+        if (shown) removeChatBarButton(BUTTON);
+        shown = false;
+        return;
+    }
+    const tooltip = `${stickers.map(stickerName).join(", ")} will be sent with your message`;
+    if (shown) return void updateChatBarButton(BUTTON, { tooltip });
+    shown = true;
+    addChatBarButton(BUTTON, {
+        icon: "icons/StickerMinus.svg",
+        label: "Sticker",
+        tooltip,
+        active: true,
+        color: "brand",
+        onClick({ channelId = SelectedChannelStore.getChannelId() }) {
+            if (!channelId) return;
+            openChatBarButtonMenu(BUTTON, [
+                { id: "send", label: "Send Sticker Now", action: () => sendNow(channelId) },
+                { id: "remove", label: "Remove Sticker", action: () => release(channelId) },
+            ]);
+        },
+    });
+}
 
 definePlugin({
     name: "StickerPaste",
@@ -13,43 +77,29 @@ definePlugin({
     isVencord: true,
 
     stop() {
-        stagedByChannel.clear();
+        held.clear();
+        shown = false;
     },
 
-    onBeforeRestRequest(req) {
-        if (req.method !== "POST" || !req.body || typeof req.body !== "object") return;
-        const match = /^\/channels\/(\d+)\/messages(?:\?|$)/.exec(req.url);
-        if (!match) return;
-        const channelId = match[1];
+    gateway: {
+        "equicord:channel-select"({ channelId }: { channelId: string; }) {
+            showHeld(channelId);
+        },
+    },
 
-        const stickerIds: string[] = Array.isArray(req.body.sticker_ids)
-            ? req.body.sticker_ids.map((id: unknown) => String(id)).filter(Boolean)
-            : [];
-        const content = typeof req.body.content === "string" ? req.body.content.trim() : "";
+    onBeforeMessageSend(channelId, message, { stickerIds, uploads }) {
+        if (!stickerIds.length || message.content.trim() || uploads.length || goesToFakeNitro(channelId, stickerIds)) return;
+        held.set(channelId, [...stickerIds]);
+        removeCancelledMessage(channelId, message);
+        showHeld(channelId);
+        return { cancel: true };
+    },
 
-        // Intercept bare sticker-only sends and stage them for the next message (or send on repeat pick).
-        if (stickerIds.length > 0 && !content) {
-            const existing = stagedByChannel.get(channelId);
-            const sameSticker = existing
-                && existing.stickerIds.length === stickerIds.length
-                && existing.stickerIds.every((id, i) => id === stickerIds[i]);
-            if (sameSticker && Date.now() - existing.stagedAt <= DOUBLE_PICK_WINDOW_MS) {
-                stagedByChannel.delete(channelId);
-                return;
-            }
-            stagedByChannel.set(channelId, { stickerIds, stagedAt: Date.now() });
-            showToast?.(
-                "Sticker staged. Send a message to include it, or pick it again to send immediately.",
-                "info",
-            );
-            return { cancel: true };
-        }
-
-        // Attach any staged sticker to the next outgoing message in the same channel.
-        const staged = stagedByChannel.get(channelId);
-        if (staged && stickerIds.length === 0) {
-            req.body.sticker_ids = staged.stickerIds;
-            stagedByChannel.delete(channelId);
-        }
+    onBeforeRestRequest({ method, url, body }) {
+        const channelId = method === "POST" && body ? MESSAGES.exec(url)?.[1] : undefined;
+        const stickers = channelId ? held.get(channelId) : undefined;
+        if (!channelId || !stickers || body.sticker_ids?.length) return;
+        body.sticker_ids = stickers;
+        release(channelId);
     },
 });

@@ -8,6 +8,9 @@ const msgCache = new Map<string, Record<string, any>>();
 const deletedReplies = new Set<string>();
 const inFlight = new Set<string>();
 const waiters = new Map<string, Array<{ channelId: string; messageId: string }>>();
+/** Replies whose message Discord left out, fetched once the reply is hovered. */
+const unresolved = new Map<string, { channelId: string; refChannelId: string; refId: string; }>();
+const MAX_UNRESOLVED = 1000;
 let running = false;
 
 function rememberMessage(msg: Record<string, any>): void {
@@ -32,7 +35,7 @@ function addWaiter(key: string, channelId?: string, messageId?: string): void {
 
 function prefetchReply(channelId: string, messageId: string, parentChannelId?: string, parentMessageId?: string): void {
     const key = `${channelId}:${messageId}`;
-    if (msgCache.has(key) || deletedReplies.has(key)) return;
+    if (msgCache.has(key)) return;
     addWaiter(key, parentChannelId, parentMessageId);
     if (inFlight.has(key)) return;
     inFlight.add(key);
@@ -40,15 +43,15 @@ function prefetchReply(channelId: string, messageId: string, parentChannelId?: s
         .then(res => {
             if (!running) return;
             const list = Array.isArray(res.body) ? res.body : [];
+            if (!list.length) return;
             const found = list.find((m: any) => m?.id === messageId);
+            // Discord answers with the closest message. Null is what it sends for a deleted one.
+            for (const w of waiters.get(key) ?? []) {
+                unresolved.delete(w.messageId);
+                updateMessage(w.channelId, w.messageId, { referenced_message: found ?? null });
+            }
             if (found) {
                 rememberMessage(found);
-                const pending = waiters.get(key);
-                if (pending) {
-                    for (const w of pending) {
-                        updateMessage(w.channelId, w.messageId, { referenced_message: found });
-                    }
-                }
             } else {
                 if (deletedReplies.size >= 500) {
                     const oldest = deletedReplies.values().next().value;
@@ -64,8 +67,9 @@ function prefetchReply(channelId: string, messageId: string, parentChannelId?: s
         });
 }
 
-function hydrateReply(msg: Record<string, any>): boolean {
-    if (!msg?.message_reference?.message_id || msg.referenced_message) return false;
+function hydrateReply(msg: Record<string, any>, fetchMissing = true): boolean {
+    // Null already says that the message was deleted.
+    if (!msg?.message_reference?.message_id || msg.referenced_message !== undefined) return false;
     if (msg.message_reference.type === 1) return false;
     const chId = String(msg.message_reference.channel_id ?? msg.channel_id ?? "");
     const refId = String(msg.message_reference.message_id);
@@ -76,7 +80,15 @@ function hydrateReply(msg: Record<string, any>): boolean {
         msg.referenced_message = cached;
         return true;
     }
-    prefetchReply(chId, refId, typeof msg.channel_id === "string" ? msg.channel_id : undefined, typeof msg.id === "string" ? msg.id : undefined);
+    if (deletedReplies.has(key)) {
+        msg.referenced_message = null;
+        return true;
+    }
+    if (typeof msg.id === "string" && typeof msg.channel_id === "string") {
+        if (unresolved.size >= MAX_UNRESOLVED) unresolved.delete(unresolved.keys().next().value!);
+        unresolved.set(msg.id, { channelId: msg.channel_id, refChannelId: chId, refId });
+    }
+    if (fetchMissing) prefetchReply(chId, refId, typeof msg.channel_id === "string" ? msg.channel_id : undefined, typeof msg.id === "string" ? msg.id : undefined);
     return false;
 }
 
@@ -97,6 +109,16 @@ definePlugin({
         deletedReplies.clear();
         inFlight.clear();
         waiters.clear();
+        unresolved.clear();
+    },
+
+    // Phoenix asks for hover buttons once the pointer is on a message, which is when the original fetches too.
+    messagePopoverButton: {
+        render(message) {
+            const reply = unresolved.get(message.id);
+            if (reply) prefetchReply(reply.refChannelId, reply.refId, reply.channelId, message.id);
+            return null;
+        },
     },
 
     gateway: {
@@ -118,6 +140,12 @@ definePlugin({
                 }
             }
         },
+    },
+
+    // Discord already sends the replies of a history page it can load, so none are fetched for it.
+    rewriteHistory(msg: Record<string, any>) {
+        rememberMessage(msg);
+        if (hydrateReply(msg, false)) return msg;
     },
 
     gatewayBefore: {

@@ -2,20 +2,25 @@ import { updateMessage } from "@api/MessageUpdater";
 import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { Devs } from "@utils/constants";
-import { showToast } from "@utils/native";
+import { expandMessageButtons, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
+
+// Phoenix's own Delete and Pin come with its expanded buttons.
+const hidden = !!expandMessageButtons;
 
 const settings = definePluginSettings({
     noShiftDelete: {
         type: OptionType.BOOLEAN,
         description: "Remove requirement to hold shift for deleting a message.",
         default: true,
+        hidden,
     },
     noShiftPin: {
         type: OptionType.BOOLEAN,
         description: "Remove requirement to hold shift for pinning a message.",
         default: true,
+        hidden,
     },
     noQuickReacts: {
         default: true,
@@ -33,10 +38,17 @@ definePlugin({
     isVencord: true,
     settings,
 
+    start() {
+        expandMessageButtons?.(true);
+    },
+    stop() {
+        expandMessageButtons?.(false);
+    },
+
     messagePopoverButton: {
         icon: "icons/Pin.svg",
         render(message) {
-            if (!settings.store.noShiftPin) return null;
+            if (expandMessageButtons || !settings.store.noShiftPin) return null;
             return {
                 label: message.pinned ? "Unpin Message" : "Pin Message",
                 icon: "icons/Pin.svg",

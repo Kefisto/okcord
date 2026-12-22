@@ -34,6 +34,7 @@ const settings = definePluginSettings({
         description: "Show dates on friend requests",
         default: false,
         restartNeeded: true,
+        hidden: true,
     },
 });
 

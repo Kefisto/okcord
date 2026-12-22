@@ -2,8 +2,11 @@ import { pickFiles } from "@api/Files";
 import { RestAPI } from "@api/RestAPI";
 import { ChannelStore, MessageStore, PermissionStore, UserStore } from "@api/Stores";
 import { Devs, PermissionsBits } from "@utils/constants";
+import { log } from "@utils/Logger";
 import { showToast } from "@utils/native";
 import definePlugin from "@utils/types";
+import { uploadFiles } from "@utils/upload";
+import { getRestMessage } from "../viewRaw/messageContext";
 
 async function chooseAttachments(channelId: string, messageId: string, existingAttachmentCount: number) {
     const files = await pickFiles({ accept: "*/*", multiple: true });
@@ -24,42 +27,21 @@ async function addAttachments(channelId: string, messageId: string, existingAtta
 
     showToast?.("Uploading, this can take a while...");
 
-    const { body: { attachments } } = await RestAPI.post({
-        url: `/channels/${channelId}/attachments`,
-        body: {
-            files: files.map((file, i) => ({
-                filename: file.name,
-                file_size: file.bytes.length,
-                id: String(i),
-                is_clip: false
-            }))
-        }
-    }) as { body: { attachments: { id: string, upload_url: string, upload_filename: string; }[]; }; };
-
-    const newAttachments = await Promise.all(
-        attachments.map((file, i) =>
-            fetch(file.upload_url, {
-                method: "PUT",
-                body: files[i].bytes
-            }).then(() => ({
-                id: file.id,
-                uploaded_filename: file.upload_filename,
-                filename: files[i].name
-            }))
-        )
-    );
-
-    const msg = MessageStore.getMessage(channelId, messageId);
-
-    await RestAPI.patch({
-        url: `/channels/${channelId}/messages/${messageId}`,
-        body: {
-            attachments: [
-                ...msg?.attachments ?? [],
-                ...newAttachments
-            ]
-        }
-    });
+    try {
+        const added = await uploadFiles(channelId, files);
+        // Discord deletes every attachment missing from the list, and other plugins may hide some from the cache.
+        const message = await getRestMessage(channelId, messageId);
+        if (!message) throw new Error("The message is gone.");
+        if ((message.attachments?.length ?? 0) + files.length > 10) throw new Error("The message has too many attachments.");
+        await RestAPI.patch({
+            url: `/channels/${channelId}/messages/${messageId}`,
+            body: { attachments: [...message.attachments ?? [], ...added] },
+        });
+    } catch (e) {
+        log.error("Failed to add attachments", e);
+        showToast?.("Failed to add the attachments.", "critical");
+        return;
+    }
 
     showToast?.(`${files.length === 1 ? "Attachment" : "Attachments"} added successfully!`, "success");
 }

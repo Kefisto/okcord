@@ -225,7 +225,7 @@ async function tryUploadViaService(service: string, source: UploadSource): Promi
         body = fields.toString();
     } else {
         fields.set("reqtype", "fileupload");
-        const boundary = `----Equicord${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+        const boundary = `----Okcord${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
         const encoder = new TextEncoder();
         const filename = settings.store.preserveOriginalFilename ? source.name : `upload.${getUrlExtension(source.name) ?? "bin"}`;
         const name = filename.replace(/["\r\n]/g, "_");

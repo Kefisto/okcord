@@ -1,12 +1,24 @@
-import { registerStyle, unregisterStyle } from "@api/Styles";
+import { UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
-const STYLE_ID = "fix-codeblock-gap";
-const STYLE_CSS = `
-pre { margin-bottom: 0 !important; }
-pre + br, code + br { display: none !important; }
-`;
+// Discord's own rule for a code block, and the line break after it. Headings, quotes and lists need theirs.
+const CODE_BLOCK = /```(?:[a-z0-9_+\-.#]+?\n)?\n*[^\n][^]*?\n*```(?:\n(?!\s*(?:#{1,3} |-# |>|[-*] |\d+\. )))?/gi;
+
+function close(message: Record<string, any> | null | undefined): boolean {
+    const content = message?.content;
+    if (!message || typeof content !== "string" || !content.includes("```\n")) return false;
+    message.content = content.replace(CODE_BLOCK, block => block.endsWith("\n") ? block.slice(0, -1) : block);
+    return message.content !== content;
+}
+
+function closeGaps(data: Record<string, any>): Record<string, any> | void {
+    // The text of your own messages is what you get to edit, so it stays as you wrote it.
+    if (data.author?.id && data.author.id === UserStore.getCurrentUser()?.id) return;
+    let changed = close(data);
+    for (const { message } of data.message_snapshots ?? []) changed = close(message) || changed;
+    if (changed) return data;
+}
 
 definePlugin({
     name: "FixCodeblockGap",
@@ -15,11 +27,9 @@ definePlugin({
     authors: [Devs.Grzesiek11],
     isVencord: true,
 
-    start() {
-        registerStyle(STYLE_ID, STYLE_CSS);
+    gatewayBefore: {
+        MESSAGE_CREATE: closeGaps,
+        MESSAGE_UPDATE: closeGaps,
     },
-
-    stop() {
-        unregisterStyle(STYLE_ID);
-    },
+    rewriteHistory: closeGaps,
 });

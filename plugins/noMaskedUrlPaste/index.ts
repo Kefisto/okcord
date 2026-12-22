@@ -1,22 +1,29 @@
+import { DraftStore, DraftType } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { replaceInDraft } from "@utils/native";
 import definePlugin from "@utils/types";
 
-// Matches fenced code blocks, single/double-backtick inline code spans, or markdown masked links
-// `[label](url)` / `[label](<url>)` (supporting one level of balanced parentheses in URLs such as Wikipedia articles).
-const TOKEN_RE = /```[\s\S]*?```|``[^`\n]+``|`[^`\n]+`|\[([^\]]+)\]\((<?)(https?:\/\/(?:[^)\s>(]|\([^)\s>]*\))+)(>?)\)/g;
+interface Selection {
+    channelId: string;
+    /** In UTF-8 bytes. */
+    start: number;
+    selected: string;
+}
 
-function unmaskRedundantLinks(content: string): string {
-    return content.replace(
-        TOKEN_RE,
-        (full, label: string | undefined, openAngle: string | undefined, url: string | undefined, closeAngle: string | undefined) => {
-            if (label === undefined || url === undefined) return full;
-            const trimmed = label.trim().replace(/^<|>$/g, "");
-            if (trimmed === url || /^(?:https?:\/\/|www\.)/i.test(trimmed)) {
-                return openAngle === "<" && closeAngle === ">" ? `<${url}>` : url;
-            }
-            return full;
-        },
-    );
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+let last: Selection & { draft: string; } | undefined;
+
+/** The link that was pasted over the selection, when that is all that changed. */
+function pastedLink({ draft: before, start, selected }: NonNullable<typeof last>, after: string): string | undefined {
+    if (!selected) return;
+    const bytes = encoder.encode(before);
+    const head = decoder.decode(bytes.subarray(0, start)) + `[${selected}](`;
+    const tail = ")" + decoder.decode(bytes.subarray(start + encoder.encode(selected).length));
+    if (!after.startsWith(head) || !after.endsWith(tail)) return;
+    const url = after.slice(head.length, after.length - tail.length);
+    return equicord.native.readClipboard?.().trim() === url.replace(/^<|>$/g, "") ? url : undefined;
 }
 
 definePlugin({
@@ -26,15 +33,23 @@ definePlugin({
     isVencord: true,
     tags: ["Chat", "Utility"],
 
-    onBeforeMessageSend(_channelId, message) {
-        if (typeof message.content === "string" && message.content.includes("](")) {
-            message.content = unmaskRedundantLinks(message.content);
-        }
+    stop() {
+        last = undefined;
     },
 
-    onBeforeMessageEdit(_channelId, _messageId, message) {
-        if (typeof message.content === "string" && message.content.includes("](")) {
-            message.content = unmaskRedundantLinks(message.content);
-        }
+    gateway: {
+        // Phoenix has pasted by the time the draft changes, so its masked link is put back to the bare one.
+        "equicord:draft-change"(data: { channelId: string; draft: string; }) {
+            const url = last?.channelId === data.channelId && pastedLink(last, data.draft);
+            if (url) replaceInDraft?.(last!.start, `[${last!.selected}](${url})`, url);
+            last = { channelId: data.channelId, draft: data.draft, start: 0, selected: "" };
+        },
+        // Sent after the change of the draft that moved it.
+        "equicord:draft-selection"(selection: Selection) {
+            const draft = last?.channelId === selection.channelId
+                ? last.draft
+                : DraftStore.getDraft(selection.channelId, DraftType.ChannelMessage);
+            last = { ...selection, draft };
+        },
     },
 });

@@ -6,7 +6,7 @@ import { addSurfacePropsProvider } from "@api/SurfaceClasses";
 import { copyToClipboard } from "@utils/clipboard";
 import { Devs, EquicordDevs, PermissionsBits } from "@utils/constants";
 import { insertTextIntoChatInputBox } from "@utils/discord";
-import { openExternal, showToast } from "@utils/native";
+import { editMessage, openChannel, openExternal, replyToMessage, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const MAX_ADDITIONAL_REACT_EMOJIS = 8;
@@ -208,6 +208,9 @@ const settings = definePluginSettings({
     },
 });
 
+// The message types Discord lets you reply to.
+const REPLYABLE = new Set([0, 19, 20, 23]);
+
 let held = "";
 let down = 0;
 let pending: number | undefined;
@@ -264,7 +267,8 @@ definePlugin({
         const modifiers = [held, event.shiftKey && "SHIFT", event.ctrlKey && "CTRL", event.altKey && "ALT"].filter(Boolean);
         if (action === "NONE" || (modifier === "NONE" ? modifiers.length : !modifiers.includes(modifier))) return;
         if (count === 2 && channel.guild_id && !PermissionStore.can(PermissionsBits.SEND_MESSAGES, channel)) return;
-        if (action === "EDIT" || action === "REPLY" || action === "OPEN_THREAD") return;
+        if (action === "EDIT" && !own || action === "REPLY" && (!REPLYABLE.has(msg.type ?? 0) || msg.flags & 64)) return;
+        if (action === "OPEN_THREAD" && !msg.thread?.id) return;
         if (action === "DELETE" && !own && !PermissionStore.can(PermissionsBits.MANAGE_MESSAGES, channel)
             && msg.interaction_metadata?.authorizing_integration_owners?.[1] !== me) return;
         held = "";
@@ -273,10 +277,14 @@ definePlugin({
             const path = `/channels/${channel.id}/messages/${msg.id}`;
             const link = `https://discord.com/channels/${channel.guild_id ?? "@me"}/${channel.id}/${msg.id}`;
             if (action === "DELETE") await RestAPI.del(path);
+            else if (action === "EDIT") editMessage?.(channel.id, msg.id);
+            else if (action === "REPLY") replyToMessage?.(channel.id, msg.id, { shift: event.shiftKey && modifier !== "SHIFT" });
+            else if (action === "OPEN_THREAD") openChannel?.(msg.thread.id, channel.guild_id);
             else if (action === "OPEN_TAB") openExternal?.(link);
             else if (action === "QUOTE") {
                 if (msg.flags & 64) return showToast?.("Cannot quote this message type", "danger");
                 if (msg.content && SelectedChannelStore.getChannelId() === channel.id) {
+                    if (s.quoteWithReply) replyToMessage?.(channel.id, msg.id);
                     insertTextIntoChatInputBox(msg.content.replace(/^/gm, "> ") + "\n");
                 }
             } else if (action === "PIN") {

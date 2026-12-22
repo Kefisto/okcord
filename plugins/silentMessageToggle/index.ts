@@ -72,6 +72,9 @@ definePlugin({
     tags: ["Chat", "Utility"],
     settings,
     start() {
+        // Vencord stores this one as a switch.
+        const persisted: unknown = Settings.plugins?.SilentMessageToggle?.persistState;
+        if (typeof persisted === "boolean") settings.store.persistState = persisted ? "channels" : "none";
         if (settings.store.persistState !== "restarts") settings.store.silent = false;
         removeBtn = addChatBarButton("silent-message", {
             chat: "main",

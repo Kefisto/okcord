@@ -589,6 +589,7 @@ definePlugin({
         },
     },
 
+    rewriteHistory: true,
     gatewayBefore: {
         MESSAGE_CREATE: modifyIncoming,
         MESSAGE_UPDATE: modifyIncoming,

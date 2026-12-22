@@ -195,9 +195,9 @@ definePlugin({
 
     async start() {
         active = true;
-        const saved = await DataStore.get<string[]>(STORE_KEY) ?? await DataStore.get<string[]>(LEGACY_STORE_KEY);
+        const saved = await DataStore.get<string[]>(STORE_KEY) ?? await DataStore.get<string[] | Set<string>>(LEGACY_STORE_KEY);
         if (!active) return;
-        if (Array.isArray(saved)) {
+        if (Array.isArray(saved) || saved instanceof Set) {
             for (const id of saved) {
                 if (typeof id === "string") hiddenIds.add(id);
             }
@@ -225,4 +225,5 @@ definePlugin({
         MESSAGE_CREATE: hideIncomingMedia,
         MESSAGE_UPDATE: hideIncomingMedia,
     },
+    rewriteHistory: hideIncomingMedia,
 });

@@ -26,7 +26,7 @@ definePlugin({
         {
             id: "equicord_contributor_badge",
             description: "Equicord Contributor",
-            infoLabel: "Equicord",
+            infoLabel: "Okcord",
             rarity: BadgeRarity.MYTHIC,
             iconSrc: "https://cdn.discordapp.com/emojis/1563740725726683167.webp?size=128",
             largeIconSrc: "https://cdn.discordapp.com/emojis/1563740725726683167.webp?size=512",

@@ -1,6 +1,8 @@
+import { isPluginEnabled } from "@api/PluginManager";
 import { definePluginSettings } from "@api/Settings";
 import { UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { setSuperReactByDefault } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const BURST_ANIMATION_MS = 3000;
@@ -11,6 +13,7 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Reaction picker will default to Super Reactions",
         default: true,
+        onChange: applyDefault,
     },
     unlimitedSuperReactionPlaying: {
         type: OptionType.BOOLEAN,
@@ -32,9 +35,9 @@ function shouldPlayBurstReaction(playingCount: number): boolean {
     return false;
 }
 
-function shouldSuperReactByDefault(): boolean {
-    const me = UserStore.getCurrentUser();
-    return settings.store.superReactByDefault && (me?.premium_type != null && Number(me.premium_type) > 0);
+function applyDefault(): void {
+    // FakeNitro shows this client a Nitro account, and without a real one the picker would open on what cannot be sent.
+    setSuperReactByDefault?.(settings.store.superReactByDefault && !isPluginEnabled("FakeNitro") && Number(UserStore.getCurrentUser()?.premium_type ?? 0) > 0);
 }
 
 definePlugin({
@@ -47,10 +50,12 @@ definePlugin({
 
     start() {
         activeBurstTimestamps = [];
+        applyDefault();
     },
 
     stop() {
         activeBurstTimestamps = [];
+        setSuperReactByDefault?.(false);
     },
 
     gatewayBefore: {
@@ -83,12 +88,8 @@ definePlugin({
         },
     },
 
-    onBeforeRestRequest(request) {
-        if (request.method !== "PUT" || !request.url.includes("/reactions/")) return;
-        if (!shouldSuperReactByDefault()) return;
-        // Discord uses type=1 for burst/super reactions when body/params support it.
-        if (request.body && typeof request.body === "object" && request.body.type === 0) {
-            request.body.type = 1;
-        }
+    gateway: {
+        READY: applyDefault,
+        USER_UPDATE: applyDefault,
     },
 });
