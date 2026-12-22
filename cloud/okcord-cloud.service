@@ -1,0 +1,21 @@
+[Unit]
+Description=Okcord cloud
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/okcord-cloud
+# DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET and OKCORD_PUBLIC_URL, readable by root only
+EnvironmentFile=/etc/okcord-cloud.env
+Environment=OKCORD_DATABASE=/var/lib/okcord-cloud/cloud.sqlite
+DynamicUser=yes
+StateDirectory=okcord-cloud
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target
