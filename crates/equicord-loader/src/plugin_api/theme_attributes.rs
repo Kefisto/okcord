@@ -21,26 +21,32 @@ pub(crate) fn of_element(id: &str) -> Attributes {
     if !settings_model::get_or("plugins.ThemeAttributes.enabled", false) {
         return Attributes::new();
     }
-    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
-    let kept = kept.get_or_insert_default();
-    if let Some(attributes) = kept.get(&message) {
-        return attributes.clone();
-    }
-    let channel = super::extensions::live_context().channel_id;
-    let Some(attributes) = of_message(channel, message) else {
-        return Attributes::new();
-    };
-    if kept.len() >= MOST_KEPT {
-        kept.clear();
-    }
-    kept.insert(message, attributes.clone());
-    attributes
+    of_message(super::extensions::live_context().channel_id, message).unwrap_or_default()
 }
 
 fn of_message(channel: u64, message: u64) -> Option<Attributes> {
+    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    let kept = kept.get_or_insert_default();
+    let mut attributes = match kept.get(&message) {
+        Some(attributes) => attributes.clone(),
+        None => {
+            let attributes = author_of(channel, message)?;
+            if kept.len() >= MOST_KEPT {
+                kept.clear();
+            }
+            kept.insert(message, attributes.clone());
+            attributes
+        }
+    };
+    // Not kept, another account can log in.
+    let own = state::is_me(&attributes["data-author-id"]);
+    attributes.insert("data-is-self".to_owned(), own.to_string());
+    Some(attributes)
+}
+
+fn author_of(channel: u64, message: u64) -> Option<Attributes> {
     let author = state::message_author(&channel.to_string(), &message.to_string())?;
-    let own = state::query("me", "", "")["id"] == author.as_str();
-    let mut attributes = Attributes::from([("data-is-self".to_owned(), own.to_string())]);
+    let mut attributes = Attributes::new();
     if let Some(name) = state::query("user", &author, "")["username"].as_str() {
         attributes.insert("data-author-username".to_owned(), name.to_owned());
     }
@@ -57,10 +63,10 @@ mod tests {
     #[test]
     fn a_message_tells_a_theme_who_wrote_it() {
         const CHANNEL: u64 = 234567890123456780;
-        state::ingest(
-            "READY",
-            &json!({ "user": { "id": "848339671629299742", "username": "thororen" } }).to_string(),
-        );
+        let log_in = |id: &str, name: &str| {
+            state::ingest("READY", &json!({ "user": { "id": id, "username": name } }).to_string());
+        };
+        log_in("848339671629299742", "thororen");
         for (id, author, name) in [
             ("111111111111111110", "848339671629299742", "thororen"),
             ("111111111111111120", "1", "nobody"),
@@ -78,6 +84,9 @@ mod tests {
         assert_eq!(read(111111111111111110), ["848339671629299742", "thororen", "true"]);
         assert_eq!(read(111111111111111120), ["1", "nobody", "false"]);
         assert_eq!(of_message(CHANNEL, 5), None);
+        log_in("1", "nobody");
+        assert_eq!(read(111111111111111110), ["848339671629299742", "thororen", "false"]);
+        assert_eq!(read(111111111111111120), ["1", "nobody", "true"]);
         assert!(of_element("message-time-text").is_empty());
     }
 }

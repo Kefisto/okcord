@@ -49,6 +49,8 @@ async function checkNewSessions(): Promise<void> {
         const saved = await DataStore.get<Record<string, SavedSession>>(`BetterSessions_savedSessions_${userId}`);
         savedSessions = saved ?? {};
         loadedUserId = userId;
+        for (const id of shownNames.keys()) equicord.ui.deviceRows.remove(id, id);
+        shownNames.clear();
     }
     const { body } = await RestAPI.get<{ user_sessions: AuthSession[]; }>({ url: "/auth/sessions" });
     sessions = body.user_sessions;
@@ -279,7 +281,9 @@ definePlugin({
         // Phoenix asks for the sessions when its Devices page opens. They are new once, the page has shown them then.
         "equicord:sessions-response"(reply: { body: { user_sessions?: AuthSession[]; }; }) {
             const listed = reply.body?.user_sessions;
-            if (!Array.isArray(listed) || !loadedUserId || listed.some(session => !session?.id_hash || !session.client_info)) return;
+            // Names of another account must not be taken for ended sessions.
+            if (!loadedUserId || loadedUserId !== UserStore.getCurrentUser()?.id) return;
+            if (!Array.isArray(listed) || listed.some(session => !session?.id_hash || !session.client_info)) return;
             sessions = listed;
             const user_sessions = listed.map(describeSession);
             for (const session of listed) {
@@ -295,7 +299,7 @@ definePlugin({
 
     gateway: {
         READY() {
-            if (!loadedUserId) void checkNewSessions().catch(() => { });
+            if (loadedUserId !== UserStore.getCurrentUser()?.id) void checkNewSessions().catch(() => { });
         },
     },
 });

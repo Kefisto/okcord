@@ -2172,6 +2172,10 @@ pub fn activities(user_id: u64) -> Vec<Value> {
     }
 }
 
+pub fn is_me(user_id: &str) -> bool {
+    with_state(|s| s.me_id.as_deref() == Some(user_id)).unwrap_or(false)
+}
+
 pub fn is_guild_owner(guild_id: u64, user_id: u64) -> bool {
     with_state(|s| s.guild_owners.get(&guild_id) == Some(&user_id)).unwrap_or(false)
 }

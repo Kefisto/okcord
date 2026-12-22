@@ -230,7 +230,14 @@ function readFrecency(settings: unknown, partial: boolean): void {
     }
 }
 
-async function removeFromRecents(number: number, id: string): Promise<void> {
+let lastRemoval = Promise.resolve();
+
+/** One after the other, as each sends back the whole map it read. */
+function removeFromRecents(number: number, id: string): Promise<void> {
+    return lastRemoval = lastRemoval.then(() => sendRemoval(number, id));
+}
+
+async function sendRemoval(number: number, id: string): Promise<void> {
     try {
         const { body } = await RestAPI.get<{ settings: string; }>({ url: FRECENCY_URL });
         const { found } = take(fromBase64(body.settings), number);

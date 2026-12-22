@@ -718,6 +718,16 @@ fn the_devices_page_shows_names_exact_times_and_what_is_new_once() {
     let rows = visible_for_slot("device_row");
     assert!(rows.iter().all(|row| !row.meta["node"].to_string().contains("Mine*")));
     assert_valid_ui_node(&rows[0].meta["node"], "BetterSessions.row");
+
+    // Another account has other sessions, which must not end the ones that have names.
+    crate::api::state::ingest("USER_UPDATE", &json!({ "id": "1", "username": "nobody" }).to_string());
+    assert!(super::reply(&mut rig, "equicord:sessions-response", "/auth/sessions", listed.clone()).is_none());
+    rig.after("READY", "{}");
+    assert!(visible_for_slot("device_row").is_empty());
+    assert_eq!(open(&mut rig)[0]["client_info"]["os"], "Windows");
+    log_in();
+    rig.after("READY", "{}");
+    assert_eq!(open(&mut rig)[0]["client_info"]["os"], "Mine*");
     crate::plugin_api::notifications::clear_log();
     rig.disable("BetterSessions");
     assert!(visible_for_slot("device_row").is_empty());
@@ -780,7 +790,7 @@ fn a_profile_discord_refuses_is_made_from_the_user() {
 #[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn a_press_on_a_profile_banner_opens_it() {
-    use crate::plugin_api::surface_classes::{MouseData, PointerTargets, SurfaceEvent};
+    use crate::plugin_api::surface_classes::{ElementId, MouseData, PointerTarget, PointerTargets, SurfaceEvent};
     let mut rig = Rig::new();
     crate::api::state::reset();
     plugins::natives::register("shownProfile", |args| {
@@ -801,7 +811,27 @@ fn a_press_on_a_profile_banner_opens_it() {
         window: 1,
         elements: elements.to_string(),
     });
-    let press = |rig: &mut Rig, button| {
+    let press = |rig: &mut Rig, button, over: Option<&str>| {
+        let target = |id, native_id: &str| PointerTarget {
+            id,
+            native_id: native_id.to_owned(),
+            suppresses_hitbox: false,
+            hover_actor: false,
+            surface: "profileBanner",
+            bounds: [0.0, 0.0, 300.0, 105.0],
+            parent: None,
+        };
+        let banner = target(ElementId::Surface(7), "profile-banner");
+        let targets = PointerTargets {
+            target: Some(match over {
+                Some(native_id) => PointerTarget {
+                    parent: Some(Arc::new(banner)),
+                    ..target(ElementId::Descendant(native_id.len() as u64), native_id)
+                },
+                None => banner,
+            }),
+            related: None,
+        };
         let (reply, flags) = sync_channel(1);
         rig.engine.handle(Task::SurfacePointer {
             surface: "profileBanner",
@@ -811,7 +841,7 @@ fn a_press_on_a_profile_banner_opens_it() {
                 button,
                 ..MouseData::default()
             },
-            targets: PointerTargets::default(),
+            targets,
             flags: 0,
             deadline,
             reply,
@@ -820,9 +850,11 @@ fn a_press_on_a_profile_banner_opens_it() {
         rig.pump();
         flags.try_recv().unwrap()
     };
-    assert_eq!(press(&mut rig, 2), 0);
+    assert_eq!(press(&mut rig, 2, None), 0);
+    // The button on the banner keeps its click.
+    assert_eq!(press(&mut rig, 0, Some("profile-banner-more-trigger")), 0);
     assert_eq!(rig.storage("ViewIcons")["modal"], Value::Null);
-    assert_eq!(press(&mut rig, 0), 3);
+    assert_eq!(press(&mut rig, 0, Some("profile-banner-art")), 3);
     assert_eq!(
         rig.storage("ViewIcons")["modal"]["body"]["src"],
         "https://example.com/banner.png"
@@ -865,6 +897,48 @@ fn edit_users_shows_images_from_this_computer_and_draws_the_tags_phoenix_lacks()
 }
 
 #[test]
+fn edit_users_reads_a_backup_with_large_images() {
+    use base64::Engine;
+    const USER: &str = "777777777777777777";
+    let mut rig = Rig::new();
+    keep_calls!("setUserAvatar", "setUserBanner", "showToast");
+    // Noise, which a PNG cannot make smaller.
+    let mut seed = 1u32;
+    let noise = image::RgbImage::from_fn(1200, 900, |_, _| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        image::Rgb([(seed >> 8) as u8, (seed >> 16) as u8, (seed >> 24) as u8])
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    noise.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+    assert!(encoded.len() > 4 << 20);
+    let backup = json!({ USER: { "banner": format!("data:image/png;base64,{encoded}") } }).to_string();
+    let (_, code) = BUILTIN
+        .iter()
+        .find(|(_, code)| code.starts_with("// @name EditUsers\n"))
+        .unwrap();
+    settings_model::set("plugins.EditUsers.enabled", true);
+    let seeded = format!(
+        "((equicord) => {{\n{code}}})({{ ...equicord, files: {{ ...equicord.files, pickJson: async () => {} }} }});",
+        json!(backup)
+    );
+    rig.load("EditUsers", &seeded);
+    rig.pump();
+    rig.ui_action("EditUsers", "", "import", None);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while native_calls("showToast").is_empty() && std::time::Instant::now() < deadline {
+        rig.pump();
+        rig.engine.fire_all_timers();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(native_calls("showToast")[0][0], "Imported images of 1 user.");
+    let calls = native_calls("setUserBanner");
+    let banner = calls.last().unwrap()[1].as_str().unwrap();
+    assert!(banner.starts_with("data:image/png;base64,") && banner.len() < 2 << 20);
+    rig.disable("EditUsers");
+}
+
+#[test]
 fn the_profile_editor_copies_the_colors_of_the_own_theme() {
     let mut rig = Rig::new();
     crate::api::state::reset();
@@ -898,6 +972,8 @@ fn the_profile_editor_copies_the_colors_of_the_own_theme() {
 
 #[test]
 fn default_emojis_are_taken_out_of_the_recents_in_the_settings() {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
     let mut rig = Rig::new();
     log_in();
     // Field 6, the emoji map, with the keys "joy" and "wave". One byte tells the length of each part.
@@ -906,31 +982,48 @@ fn default_emojis_are_taken_out_of_the_recents_in_the_settings() {
         entry.extend(name.as_bytes());
         [vec![0x0a, entry.len() as u8], entry].concat()
     };
-    let map = [entry("joy"), entry("wave")].concat();
+    let map = [entry("joy"), entry("wave"), entry("fire")].concat();
     let settings = [vec![0x32, map.len() as u8], map].concat();
-    let encoded = {
-        use base64::Engine;
-        base64::engine::general_purpose::STANDARD.encode(settings)
-    };
-    let requests = answer(move |_, _| json!({ "settings": encoded }));
+    // Discord keeps what it was last sent.
+    let kept = Arc::new(Mutex::new(json!({ "settings": STANDARD.encode(settings) })));
+    let discord = kept.clone();
+    crate::api::rest::set_test_mock(Some(move |request: &Value| {
+        let mut kept = discord.lock().unwrap();
+        if request["method"] == "PATCH" {
+            *kept = body_of(request);
+        }
+        let text = kept.to_string();
+        Ok(crate::api::rest::Response {
+            status: 200,
+            headers: BTreeMap::new(),
+            bytes: text.as_bytes().to_vec(),
+            text,
+        })
+    }));
     rig.builtin("ExpressionManager");
     rig.pump();
     let list = |rig: &mut Rig| rig.render_ui("ExpressionManager", "defaultRecents").unwrap();
     let page = list(&mut rig);
     assert_valid_ui_node(&page, "ExpressionManager.defaultRecents");
     assert!(page.to_string().contains(":joy:") && page.to_string().contains(":wave:"));
-    rig.ui_action("ExpressionManager", "defaultRecents", "remove:6:joy", None);
+    // Two quick clicks, the second must not bring back what the first removed.
+    for name in ["joy", "fire"] {
+        rig.ui_action("ExpressionManager", "defaultRecents", &format!("remove:6:{name}"), None);
+    }
     rig.pump();
-    let sent = body_of(&last(&requests, "PATCH"))["settings"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let left = STANDARD
+        .decode(kept.lock().unwrap()["settings"].as_str().unwrap())
+        .unwrap();
+    let left = String::from_utf8_lossy(&left).into_owned();
     assert!(
-        sent.contains("d2F2Z") || sent.contains("3YXZl") || sent.contains("dhdm"),
-        "{sent}"
+        left.contains("wave") && !left.contains("joy") && !left.contains("fire"),
+        "{left:?}"
     );
     let page = list(&mut rig).to_string();
-    assert!(!page.contains(":joy:") && page.contains(":wave:"), "{page}");
+    assert!(
+        !page.contains(":joy:") && !page.contains(":fire:") && page.contains(":wave:"),
+        "{page}"
+    );
     rig.disable("ExpressionManager");
     crate::api::rest::clear_test_mock();
     crate::api::state::reset();

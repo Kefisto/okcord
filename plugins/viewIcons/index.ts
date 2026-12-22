@@ -169,8 +169,12 @@ function dmAvatar(): string | undefined {
     return id && user ? userAvatar(id, user) : undefined;
 }
 
+/** What a banner has on it that is not a button of its own. */
+const BANNER_PARTS = new Set(["", "profile-banner", "profile-banner-host", "profile-banner-art"]);
+
 const SURFACES = {
     profileBanner: opens("Banner", event => {
+        if (!BANNER_PARTS.has(event.target?.nativeId ?? "")) return;
         const besideDm = event.composedPath().some(({ nativeId }) => nativeId === "dm-profile-aside");
         const userId = shownProfile?.(besideDm);
         return userId ? profileBanner(userId) : undefined;
