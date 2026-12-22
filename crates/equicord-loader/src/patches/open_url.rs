@@ -58,6 +58,30 @@ pub fn route(url: &str) -> Route {
     }
 }
 
+/// Opens an address a plugin shows as a link the way a link of Phoenix's own opens, plugins included.
+pub fn open_link(args: &Value) -> Result<Value, String> {
+    let url = args[0]
+        .as_str()
+        .ok_or("openLink expects a URL string")?
+        .trim()
+        .to_owned();
+    if !crate::plugins::natives::opens(&url) {
+        return Err("openLink requires a URL with an allowed scheme".to_owned());
+    }
+    // The plugins that are asked answer on the thread this is called on.
+    std::thread::spawn(move || {
+        let url = match route(&url) {
+            Route::Block => return,
+            Route::Replace(next) => next,
+            Route::Open => url,
+        };
+        if let Err(error) = crate::plugins::natives::call("openExternal", &json!([url])) {
+            crate::log(&format!("open_url: {error}"));
+        }
+    });
+    Ok(Value::Null)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,5 +92,26 @@ mod tests {
         assert!(is_own("https://example.org/own"));
         assert!(!is_own("https://example.org/own"));
         assert_eq!(route(""), Route::Open);
+    }
+
+    #[test]
+    fn a_link_goes_where_a_plugin_sends_it() {
+        let id = gateway::before(gateway::Owner::new(), "equicord:open-url", |_, data| {
+            if data.contains("https://example.org/kept") {
+                Verdict::Drop
+            } else if data.contains("https://example.org/moved") {
+                Verdict::Replace(r#"{"url":"steam://openurl/https://example.org/moved"}"#.to_owned())
+            } else {
+                Verdict::Pass
+            }
+        });
+        assert_eq!(route("https://example.org/kept"), Route::Block);
+        assert_eq!(
+            route("https://example.org/moved"),
+            Route::Replace("steam://openurl/https://example.org/moved".to_owned())
+        );
+        assert_eq!(route("https://example.org/other"), Route::Open);
+        gateway::remove(id);
+        assert!(open_link(&json!(["file:///c:/a.exe"])).is_err());
     }
 }

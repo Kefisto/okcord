@@ -38,16 +38,36 @@ pub(crate) fn reply_event(method: &str, route: &str) -> Option<&'static str> {
         | ("POST", "channels", ["post-data"]) => Some("equicord:messages-response"),
         ("GET", "users", ["mentions"]) if id == "@me" => Some("equicord:messages-response"),
         ("GET", "users", ["profile"]) => Some("equicord:profile-response"),
+        ("GET", "auth", []) if id == "sessions" => Some("equicord:sessions-response"),
         ("GET" | "PATCH", "users", ["settings-proto", _]) if id == "@me" => Some("equicord:settings-response"),
         _ => None,
     }
 }
 
-// The reply body after the plugins listening to `event` had it, None when it stays as it is.
+// The event a refused reply is offered under. A plugin that answers it turns the reply into a successful one.
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
-fn rewritten(event: &str, method: &str, route: &str, status: u16, body: &[u8]) -> Option<Vec<u8>> {
+fn refusal_event(event: &str) -> Option<&'static str> {
+    (event == "equicord:profile-response").then_some("equicord:profile-refused")
+}
+
+// The status and body of a reply after the plugins listening to `event` had it, None when it stays as it is.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+fn rewritten(event: &str, method: &str, route: &str, status: u16, body: &[u8]) -> Option<(u16, Vec<u8>)> {
+    if (200..300).contains(&status) {
+        return Some((status, offered(event, method, route, status, body)?));
+    }
+    // Discord does not show the profile, or does not know it.
+    if !matches!(status, 403 | 404) {
+        return None;
+    }
+    let made = offered(refusal_event(event)?, method, route, status, body)?;
+    Some((200, offered(event, method, route, 200, &made).unwrap_or(made)))
+}
+
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+fn offered(event: &str, method: &str, route: &str, status: u16, body: &[u8]) -> Option<Vec<u8>> {
     const LARGEST: usize = 4 << 20;
-    if !(200..300).contains(&status) || body.len() > LARGEST || !matches!(body.first(), Some(b'{' | b'[')) {
+    if body.len() > LARGEST || !matches!(body.first(), Some(b'{' | b'[')) {
         return None;
     }
     let body = std::str::from_utf8(body).ok()?;
@@ -2027,7 +2047,9 @@ mod native {
             return future;
         };
         let wrappable = matches!(NATIVE.get(), Some(Ok(native)) if native.send_vtable.is_none());
-        if !wrappable || OWN_REQUEST.get() || !crate::api::gateway::has_before(event) {
+        let wanted = crate::api::gateway::has_before(event)
+            || super::refusal_event(event).is_some_and(crate::api::gateway::has_before);
+        if !wrappable || OWN_REQUEST.get() || !wanted {
             return future;
         }
         let reply = Reply {
@@ -2066,7 +2088,8 @@ mod native {
 
     #[cfg(target_arch = "x86_64")]
     unsafe fn rewrite_reply(field: ReplyField, static_bytes: StaticBytesVtable, out: *mut u64, reply: &Reply) {
-        let status = *out.cast::<u8>().add(field.status).cast::<u16>();
+        let status_at = out.cast::<u8>().add(field.status).cast::<u16>();
+        let status = *status_at;
         let bytes = out.add(field.bytes / 8);
         let (ptr, len) = (*bytes.add(1) as *const u8, *bytes.add(2) as usize);
         if ptr.is_null() || len == 0 {
@@ -2076,7 +2099,8 @@ mod native {
         let next = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             super::rewritten(reply.event, reply.method, &reply.route, status, body)
         }));
-        let Ok(Some(next)) = next else { return };
+        let Ok(Some((status, next))) = next else { return };
+        status_at.write(status);
         drop_bytes(bytes);
         let words = SharedBody::new(next, static_bytes.body_vtable()).into_bytes().words();
         std::ptr::copy_nonoverlapping(words.as_ptr(), bytes, words.len());
@@ -2666,7 +2690,7 @@ mod reply_event_tests {
     use super::reply_event;
 
     #[test]
-    fn only_replies_with_messages_or_profiles_are_offered() {
+    fn only_replies_a_plugin_can_rewrite_are_offered() {
         let messages = Some("equicord:messages-response");
         for (method, route, event) in [
             ("GET", "/channels/1/messages?limit=50", messages),
@@ -2677,6 +2701,8 @@ mod reply_event_tests {
             ("GET", "/users/@me/mentions?limit=25", messages),
             ("POST", "/channels/1/post-data", messages),
             ("GET", "/users/2/profile?guild_id=1", Some("equicord:profile-response")),
+            ("GET", "/auth/sessions", Some("equicord:sessions-response")),
+            ("POST", "/auth/sessions/logout", None),
             (
                 "PATCH",
                 "/users/@me/settings-proto/1",
@@ -2690,6 +2716,28 @@ mod reply_event_tests {
         ] {
             assert_eq!(reply_event(method, route), event, "{method} {route}");
         }
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn a_refused_profile_becomes_the_one_a_plugin_made() {
+        use crate::api::gateway::{self, Verdict};
+        let id = gateway::before(gateway::Owner::new(), "equicord:profile-refused", |_, data| {
+            if !data.contains("/users/848339671629299742/") {
+                return Verdict::Pass;
+            }
+            Verdict::Replace(r#"{"body":{"user":{"id":"848339671629299742"}}}"#.to_owned())
+        });
+        let answer = |user: &str, status| {
+            let route = format!("/users/{user}/profile");
+            super::rewritten("equicord:profile-response", "GET", &route, status, br#"{"code":50001}"#)
+        };
+        let made = br#"{"user":{"id":"848339671629299742"}}"#.to_vec();
+        assert_eq!(answer("848339671629299742", 403), Some((200, made.clone())));
+        assert_eq!(answer("848339671629299742", 404), Some((200, made)));
+        assert_eq!(answer("848339671629299742", 429), None);
+        assert_eq!(answer("1", 404), None);
+        gateway::remove(id);
     }
 }
 

@@ -65,6 +65,12 @@ Pictures need an `https://` URL and work on Windows only for now:
 - `background-size` or `object-fit` takes `cover` or `contain`.
 - A `linear-gradient` with one colour all the way through tints the picture.
 
+With ThemeAttributes on, the text of a message has its author as attributes, `data-author-id`, `data-author-username` and `data-is-self`:
+
+```css
+#message-content-*[data-is-self="true"] { background: #5865f220; }
+```
+
 Ids come from Phoenix and can change with a Phoenix update.
 
 [quickcss-keys.md](quickcss-keys.md) lists the ids seen on screen, grouped by where they are, and every id-like string in the binary.

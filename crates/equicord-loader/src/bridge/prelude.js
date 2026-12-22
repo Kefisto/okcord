@@ -2841,6 +2841,8 @@
                 })(),
                 memberList: makeSlot("member_list"),
                 serverList: makeSlot("server_list"),
+                deviceRows: makeSlot("device_row"),
+                profileEditor: makeSlot("profile_editor"),
                 nicknameIcons,
                 profileSections,
                 profileCollections,

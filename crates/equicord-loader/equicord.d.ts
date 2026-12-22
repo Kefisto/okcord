@@ -359,6 +359,9 @@ declare namespace Equicord {
          * "equicord:channel-select" is sent with { channelId: string, guildId: string | null } when Phoenix opens a channel.
          * "equicord:open-url" is sent with { url: string } before Phoenix hands an address to the system. A before handler
          * can return { url } with another address, or false to keep it closed. Addresses from openExternal are not sent.
+         * "equicord:sessions-response" and "equicord:profile-refused" are before events with { url, status, body }: the
+         * reply to Discord's Devices page, and a profile Discord refused with 403 or 404. Return it with another body,
+         * which makes a refused profile a successful one. x86-64 only.
          * "equicord:messages-loaded" is sent with { channelId: string } when a page of a channel's history lands. */
         gateway?: Record<string, Listener>;
         /** Runs before Discord sees the event. Keep it fast, it holds the event for at most 100 ms. */
@@ -599,7 +602,9 @@ declare namespace Equicord {
 
     type Request = <T = any>(options: RequestOptions | string) => Promise<Response<T>>;
 
-    type SurfaceId = "base" | "sidebar" | "guildBar" | "channelList" | "membersList" | "titleBar" | "headerBar" | "userArea";
+    type SurfaceId = "base" | "sidebar" | "guildBar" | "channelList" | "membersList" | "titleBar" | "headerBar" | "userArea"
+        /** The banner of a profile, and the avatar in a DM's header and above its first message. */
+        | "profileBanner" | "dmHeaderAvatar" | "dmWelcomeAvatar";
 
     interface SurfaceElement {
         readonly id: string;
@@ -849,6 +854,8 @@ declare namespace Equicord {
         showToast?(text: string, kind?: number | "info" | "success" | "warning" | "danger" | "critical"): void;
         speak?(text: string, rate?: number, volume?: number, voice?: string): void;
         openExternal?(url: string): void;
+        /** Like openExternal for a link the user clicked, so OpenInApp and others that handle "equicord:open-url" get it first. */
+        openLink?(url: string): void;
         spawnMpv?(url: string): boolean;
         downloadToDownloads?(url: string, filename?: string): boolean;
         showItemInFolder?(path: string): boolean;
@@ -915,9 +922,14 @@ declare namespace Equicord {
          * take and "file" reads an audio file given as base64. "result" is null until that is done, then gives the
          * waveform, the length and for a take the Ogg Opus file as base64. "cancel" drops everything. */
         voiceRecorder?(op: "start" | "stop" | "cancel" | "elapsed" | "result" | "file", data?: string): any;
-        /** Shows another https picture as a user's banner, or with null Phoenix's own again. Phoenix only asks for the
-         * banner of a user whose profile has a banner hash. Clear yours in stop(). x86-64 only. */
+        /** Shows another picture as a user's banner, or with null Phoenix's own again. Takes https and base64 data
+         * addresses. Phoenix only asks for the banner of a user whose profile has a banner hash. Clear yours in stop().
+         * x86-64 only. */
         setUserBanner?(userId: string, url: string | null): boolean;
+        /** What setUserBanner shows for a user, null for Phoenix's own. */
+        userBannerOverride?(userId: string): string | null;
+        /** The user whose profile was drawn last, in a popout or modal, or with sideBar beside a DM. x86-64 only. */
+        shownProfile?(sideBar?: boolean): string | null;
         /** Shows another https picture for the avatar decoration with this `asset`. Clear yours in stop(). x86-64 only. */
         setAvatarDecoration?(asset: string, url: string | null): boolean;
         /** Runs a script in every document of the web embeds (YouTube, Spotify) Phoenix opens from now on, before the
@@ -940,7 +952,8 @@ declare namespace Equicord {
         /** Toggles self mute or self deafen the way Phoenix's keybinds do. False when it can't. */
         toggleSelfMute?(): boolean;
         toggleSelfDeaf?(): boolean;
-        /** Shows the picture at an https address as a user's avatar everywhere, null takes it back. False past 20000 users.
+        /** Shows the picture at an https or base64 data address as a user's avatar everywhere, null takes it back. False past
+         * 20000 users. Keep data small, Phoenix copies it for every avatar it draws.
          * A picture that is already on screen changes when Phoenix draws it again. x86-64 only. */
         setUserAvatar?(userId: string, url: string | null): boolean;
         /** Draws the names of these users in a color of `#rrggbb`, by user id, replacing the earlier ones. Without `overRole` a
@@ -1652,6 +1665,10 @@ declare const equicord: {
         readonly headerBar: Equicord.HeaderBarRegistry;
         readonly memberList: Equicord.UiSlotRegistry;
         readonly serverList: Equicord.UiSlotRegistry;
+        /** `node` goes at the end of a row of Discord's Devices page, `target` is the session's id_hash. */
+        readonly deviceRows: Equicord.UiSlotRegistry;
+        /** `node` goes under the theme or banner color tile of Discord's profile editor. */
+        readonly profileEditor: Equicord.UiSlotRegistry;
         readonly nicknameIcons: Equicord.NicknameIconRegistry;
         readonly profileSections: Equicord.ProfileSectionRegistry;
         readonly profileCollections: Equicord.ProfileCollectionRegistry;
@@ -1811,8 +1828,8 @@ declare const equicord: {
         send(op: number, d?: any): void;
         /** Feeds an event to Phoenix as if the gateway sent it: MESSAGE_CREATE, MESSAGE_UPDATE, MESSAGE_DELETE,
          * MESSAGE_DELETE_BULK, MESSAGE_REACTION_ADD, MESSAGE_REACTION_REMOVE, TYPING_START, PRESENCE_UPDATE,
-         * CHANNEL_UPDATE or THREAD_UPDATE. A channel or thread update replaces what Phoenix has, so pass the whole
-         * payload the gateway sent, not only the changed fields. */
+         * CHANNEL_UPDATE, THREAD_UPDATE or GUILD_MEMBER_UPDATE. The last three replace what Phoenix has, so pass the
+         * whole payload the gateway sent, not only the changed fields. */
         dispatch(event: string, data: Record<string, any>): void;
     };
     /** Rejects when the status is not 2xx. The error has the response fields on it. */

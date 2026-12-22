@@ -302,6 +302,7 @@ fn install_hooks(host: &Option<Image>) -> Vec<String> {
             status.push(patches::better_settings::install(host));
             status.push(patches::permission_free_will::install(host));
             status.push(plugin_api::server_tooltip::install(host));
+            status.push(plugin_api::leyline_slots::install(host));
         }
         #[cfg(all(windows, target_arch = "x86_64"))]
         status.push(patches::no_system_badge::install(host));

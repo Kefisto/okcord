@@ -583,6 +583,7 @@ pub fn register_os() {
     #[cfg(windows)]
     register("narratorVoices", super::voices::installed);
     register("openExternal", open_external);
+    register("openLink", crate::patches::open_url::open_link);
     register("spawnMpv", spawn_mpv);
     register("downloadToDownloads", download_to_downloads);
     register("showItemInFolder", show_item_in_folder);
