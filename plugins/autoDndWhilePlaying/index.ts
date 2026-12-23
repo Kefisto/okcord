@@ -24,8 +24,8 @@ let selfId: string | null = null;
 let lastStatus: string | null = null;
 let savedStatus: string | null = null;
 let playingGame = false;
-/** Set once Phoenix has said how many games run. */
-let knowsGames = false;
+/** Whether a game runs, null until Phoenix has said so. */
+let gameRuns: boolean | null = null;
 let removeSettingsListener: (() => void) | null = null;
 
 const MUSIC_RICH_PRESENCE_APP_ID = "1108588077900898414";
@@ -76,12 +76,13 @@ function setStatus(next: string): void {
 }
 
 function handleActivities(activities: unknown): void {
-    if (!knowsGames) handlePlaying(hasPlayingActivity(activities));
+    if (gameRuns === null) handlePlaying(hasPlayingActivity(activities));
 }
 
 function handleRunningGames(count: number): void {
-    knowsGames = true;
-    handlePlaying(count > 0);
+    gameRuns = count > 0;
+    // A game can be running before you are logged in, your status is only known after that.
+    if (selfId) handlePlaying(gameRuns);
 }
 
 function handlePlaying(nowPlaying: boolean): void {
@@ -114,12 +115,12 @@ definePlugin({
         const me = UserStore.getCurrentUser();
         if (typeof me?.id === "string") selfId = me.id;
         lastStatus = getCurrentStatus();
+        const games = runningGames?.();
+        if (typeof games === "number") handleRunningGames(games);
         const initial = PresenceStore.getStatus();
         if (Array.isArray(initial?.activities)) {
             handleActivities(initial.activities);
         }
-        const games = runningGames?.();
-        if (typeof games === "number") handleRunningGames(games);
         removeSettingsListener = onUserSettingsChange(() => handleUserSettingsChange(StatusSettings.getSetting()));
     },
 
@@ -130,7 +131,7 @@ definePlugin({
         lastStatus = null;
         savedStatus = null;
         playingGame = false;
-        knowsGames = false;
+        gameRuns = null;
     },
 
     gateway: {
@@ -142,6 +143,7 @@ definePlugin({
             if (!lastStatus && Array.isArray(data?.sessions) && typeof data.sessions[0]?.status === "string") {
                 lastStatus = data.sessions[0].status;
             }
+            if (selfId && gameRuns !== null) handlePlaying(gameRuns);
             if (Array.isArray(data?.sessions) && data.sessions.length > 0) {
                 handleActivities(collectSessionActivities(data.sessions));
             }

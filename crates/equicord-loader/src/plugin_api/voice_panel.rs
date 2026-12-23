@@ -65,22 +65,30 @@ fn locate(image: &Image) -> Result<Found, String> {
     };
     let (start, end) = image.function_bounds(panel).ok_or("the voice panel has no bounds")?;
     let code = x86_code(image, start, end);
-    let model = code
+    let kept = code
         .iter()
         .take(HEAD)
-        .find(|ins| ins.mnemonic() == Mnemonic::Mov && ins.op1_register() == first && ins.op0_register().is_gpr64())
-        .map(|ins| ins.op0_register())
+        .position(|ins| ins.mnemonic() == Mnemonic::Mov && ins.op1_register() == first && ins.op0_register().is_gpr64())
         .ok_or("the voice panel does not keep its model")?;
+    let model = code[kept].op0_register();
     let named: BTreeSet<usize> = image.find(LINK).into_iter().flat_map(|at| image.lea_refs(at)).collect();
     let at = code
         .iter()
         .position(|ins| named.contains(&(ins.ip() as usize)))
         .ok_or("the channel link does not decode")?;
     let text = copied_text(&code[at..]).ok_or("the channel link shows no text")?;
+    let writes = |ins: &Instruction, register: Register| {
+        ins.op0_kind() == OpKind::Register
+            && ins.op0_register().full_register() == register
+            && !matches!(ins.mnemonic(), Mnemonic::Cmp | Mnemonic::Test | Mnemonic::Push)
+    };
+    if code[kept + 1..at].iter().any(|ins| writes(ins, model)) {
+        return Err("the voice panel loses its model before the channel link".to_owned());
+    }
     let channel = code[..at]
         .iter()
         .rev()
-        .find(|ins| ins.op0_kind() == OpKind::Register && ins.op0_register() == text)
+        .find(|ins| writes(ins, text))
         .filter(|ins| ins.mnemonic() == Mnemonic::Lea && ins.memory_base() == model)
         .filter(|ins| ins.memory_index() == Register::None)
         .map(|ins| ins.memory_displacement64())

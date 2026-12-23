@@ -70,7 +70,8 @@ function getSeen(): IgnoredActivity[] {
 function remember(activities: Record<string, any>[]): void {
     const seen = getSeen();
     const fresh = activities
-        .filter(act => typeof act?.application_id === "string" && typeof act.name === "string" && !seen.some(a => a.id === act.application_id))
+        .filter((act, at) => typeof act?.application_id === "string" && typeof act.name === "string"
+            && !seen.some(a => a.id === act.application_id) && activities.findIndex(a => a?.application_id === act.application_id) === at)
         .map(act => ({ id: act.application_id, name: act.name, type: act.flags & EMBEDDED ? ActivitiesTypes.Embedded : ActivitiesTypes.Game }));
     if (fresh.length) Storage.set(SEEN_KEY, [...fresh, ...seen].slice(0, MOST_SEEN) as unknown as Equicord.Json);
 }
