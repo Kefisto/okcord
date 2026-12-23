@@ -9,7 +9,7 @@ use super::{
     clip::{ClipBoundary, MaskStack, ViewportScope},
     locate,
     raw_mask::OverflowMask,
-    sprite,
+    retained, sprite,
 };
 use crate::components::gpui::{surface_style_layout::ComputedFields, surface_transform::Affine};
 use crate::utils::hook::Hook;
@@ -284,6 +284,7 @@ pub(in crate::components::gpui) fn install_scaling(image: &Image, style: &Comput
     if masks.is_some() && overflow.is_none() {
         crate::log("surface classes: native overflow rectangle unavailable");
     }
+    retained::turn_off(image, replay.entry)?;
     let next = replay.next_scene;
     let replay_entry = replay.entry;
     SITES

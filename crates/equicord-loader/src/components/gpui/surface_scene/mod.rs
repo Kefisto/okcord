@@ -2,6 +2,7 @@ pub(super) mod clip;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(super) use runtime::placement_fill;
 mod raw_mask;
+mod retained;
 mod runtime;
 mod sprite;
 
