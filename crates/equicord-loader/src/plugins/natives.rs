@@ -524,18 +524,48 @@ fn resolve_time_zone(args: &Value) -> Result<Value, String> {
     }
 }
 
+/// The zone of the system where none is named. Discord's own zones are IANA names, which Windows does not know.
 #[cfg(not(target_os = "macos"))]
 fn resolve_time_zone(args: &Value) -> Result<Value, String> {
-    let zone = args[0].as_str().map(str::trim).unwrap_or("UTC");
-    if zone.is_empty() || zone.eq_ignore_ascii_case("UTC") || zone.eq_ignore_ascii_case("GMT") {
-        return Ok(serde_json::json!({
-            "valid": true,
-            "timeZone": "UTC",
-            "offsetSeconds": 0,
-            "abbreviation": "UTC",
-        }));
+    let name = args[0].as_str().map(str::trim).unwrap_or_default();
+    let zone = if name.is_empty() {
+        jiff::tz::TimeZone::system()
+    } else if let Ok(zone) = jiff::tz::TimeZone::get(name) {
+        zone
+    } else {
+        return Ok(serde_json::json!({ "valid": false }));
+    };
+    let at = args[1]
+        .as_f64()
+        .and_then(|ms| jiff::Timestamp::from_millisecond(ms as i64).ok())
+        .unwrap_or_else(jiff::Timestamp::now);
+    let info = zone.to_offset_info(at);
+    Ok(serde_json::json!({
+        "valid": true,
+        "timeZone": zone.iana_name().unwrap_or("UTC"),
+        "offsetSeconds": info.offset().seconds(),
+        "abbreviation": info.abbreviation(),
+    }))
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod time_zone_tests {
+    use super::resolve_time_zone;
+
+    #[test]
+    fn a_zone_has_the_offset_it_had_at_that_time() {
+        let offset = |zone: &str, ms: i64| {
+            let info = resolve_time_zone(&serde_json::json!([zone, ms])).unwrap();
+            (info["valid"] == true).then(|| info["offsetSeconds"].as_i64().unwrap())
+        };
+        let (winter, summer) = (1_767_225_600_000, 1_782_864_000_000);
+        assert_eq!(offset("Europe/Kyiv", winter), Some(7200));
+        assert_eq!(offset("Europe/Kyiv", summer), Some(10800));
+        assert_eq!(offset("America/New_York", winter), Some(-18000));
+        assert_eq!(offset("UTC", winter), Some(0));
+        assert_eq!(offset("Nowhere/Land", winter), None);
+        assert!(offset("", winter).is_some());
     }
-    Ok(serde_json::json!({ "valid": false }))
 }
 
 #[cfg(any(windows, target_os = "macos"))]
