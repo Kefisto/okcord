@@ -12,7 +12,7 @@ use crate::utils::arguments;
 use crate::utils::flow::{self, Value};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
-use crate::utils::ops::{Op, Target};
+use crate::utils::ops::Op;
 
 const ARGUMENTS: usize = 5;
 const LONGEST: usize = 256;
@@ -92,7 +92,8 @@ fn locate(image: &Image) -> Result<usize, String> {
             continue;
         };
         flow::walk::<()>(image, start, end, |insn, state| {
-            if let Op::Call(Target::Direct(target)) = insn.op
+            if let Op::Call(target) = insn.op
+                && let Some(target) = crate::chat::called(image, target)
                 && let (Value::Address(key), Value::Constant(len)) = (state.argument(1), state.argument(2))
                 && matches!(state.argument(3), Value::Constant(hash) if hash > u64::from(u32::MAX))
                 && is_key(image, key, len)

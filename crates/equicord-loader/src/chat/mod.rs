@@ -40,7 +40,7 @@ fn id(value: &Value) -> Option<u64> {
 }
 
 /// The function a call goes to, straight or through a slot of the image.
-fn called(image: &Image, target: Target) -> Option<usize> {
+pub(crate) fn called(image: &Image, target: Target) -> Option<usize> {
     match target {
         Target::Direct(at) => Some(at),
         Target::Slot(slot) => image.slot(slot, Slots::InImage),
