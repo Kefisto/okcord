@@ -6,7 +6,6 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::ffi::c_void;
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -220,26 +219,42 @@ fn draw(g: &Gpui, message: u64, reactors: &[Reactor], clickable: bool, more: usi
         style.px::<1>(style.layout.padding + 24, 6.0);
         style.flex_shrink(0.0);
     });
-    // The button behind a tooltip takes the click, so there is none where the click is to react.
-    let hover = |div, place, text: &str| match clickable && !text.is_empty() {
-        true => g.child(div, g.cover_button_owned(place, "", text, 0, |_| {})),
-        false => div,
-    };
+    // The button behind a tooltip can take the click, so it opens the user itself, and there is none where the click is
+    // to react.
     for (reactor, place) in reactors.iter().zip(PLACES) {
-        let mut avatar = hover(g.rounded_image(&reactor.avatar, AVATAR), place, &reactor.name);
-        if clickable {
-            avatar = g.attach_kept_click_ids(avatar, [message, reactor.user], clicked);
-        }
+        let avatar = g.rounded_image(&reactor.avatar, AVATAR);
+        let ids = [message, reactor.user];
+        let avatar = match (clickable, reactor.name.as_str()) {
+            (false, _) => avatar,
+            (true, "") => g.attach_kept_click_ids(avatar, ids, |ids, _| clicked(ids)),
+            (true, name) => {
+                let arg = ids.map(|id| id.to_string()).join(":");
+                g.child(avatar, g.cover_button_owned(place, &arg, name, 0, opened))
+            }
+        };
         line = g.child(line, avatar);
     }
     if more > 0 {
-        let more = g.child(g.div(), g.text(&format!("+{more}"), FONT_SIZE, 500.0, MUTED));
-        line = g.child(line, hover(more, "reactor-more", others));
+        let mut number = g.child(g.div(), g.text(&format!("+{more}"), FONT_SIZE, 500.0, MUTED));
+        if clickable && !others.is_empty() {
+            number = g.child(number, g.cover_button_owned("reactor-more", "", others, 0, |_| {}));
+        }
+        line = g.child(line, number);
     }
-    line
+    // As in Vencord, no click in here reacts.
+    match clickable {
+        true => g.attach_kept_click_ids(line, [0; 2], |_, _| {}),
+        false => line,
+    }
 }
 
-fn clicked([message, user]: [u64; 2], _app: *mut c_void) {
+fn opened(ids: &str) {
+    if let Some((Ok(message), Ok(user))) = ids.split_once(':').map(|(a, b)| (a.parse(), b.parse())) {
+        clicked([message, user]);
+    }
+}
+
+fn clicked([message, user]: [u64; 2]) {
     crate::bridge::dispatch_event(
         "equicord:reactor-click",
         json!({ "messageId": message.to_string(), "userId": user.to_string() }),
@@ -448,6 +463,8 @@ pub(super) fn install(image: &Image) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utils::image::testing::load;
+    use crate::utils::pins::{Address, Offset, Pins};
 
     #[test]
     fn the_names_behind_the_number_end_somewhere() {
@@ -462,8 +479,6 @@ mod tests {
         assert_eq!(many.matches('a').count(), MOST_NAMES);
         assert!(many.ends_with(", ..."));
     }
-    use crate::utils::image::testing::load;
-    use crate::utils::pins::{Address, Offset, Pins};
 
     #[test]
     fn locates_the_reaction_button() {
