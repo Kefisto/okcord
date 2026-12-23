@@ -543,6 +543,11 @@ fn call(method: &str, url: String, auth: String, body: Option<Value>, done: impl
     rest::external(&request, move |result| answer(result, |response| done(json(&response))));
 }
 
+// Whether a backend does not have the address it was asked for. Vencord's sends unknown ones to its website.
+fn lacks(response: &Response) -> bool {
+    matches!(response.status, 301 | 302 | 303 | 307 | 308 | 404)
+}
+
 // POST /v2/sync. A backend without it, like Vencord's, is marked v1 and fallback runs instead.
 fn sync_v2(
     base: String,
@@ -558,7 +563,7 @@ fn sync_v2(
         "body": body,
     });
     rest::external(&request, move |result| match result {
-        Ok(response) if response.status == 404 => {
+        Ok(response) if lacks(&response) => {
             log(&format!("cloud: {base} has no v2 API, using v1"));
             save(|state| state["versions"][&base] = Value::from("v1"));
             fallback(base, auth);
@@ -918,12 +923,58 @@ fn push_v2(base: String, id: String, auth: String) {
     });
 }
 
+// What `ours` has over what is in the cloud, so the settings of plugins that only another mod has stay there.
+fn over_cloud(cloud: Option<Value>, ours: Value) -> Value {
+    // The settings, their groups and the plugins in one. A deeper object is the value of one setting.
+    const GROUPS: usize = 3;
+    fn merge(into: &mut Value, from: Value, groups: usize) {
+        match (into, from) {
+            (Value::Object(into), Value::Object(from)) if groups > 0 => {
+                for (key, value) in from {
+                    merge(into.entry(key).or_insert(Value::Null), value, groups - 1);
+                }
+            }
+            (into, from) => *into = from,
+        }
+    }
+    let Some(mut merged) = cloud.filter(Value::is_object) else {
+        return ours;
+    };
+    let Value::Object(ours) = ours else { return merged };
+    for (key, value) in ours {
+        match key.as_str() {
+            "settings" => merge(&mut merged["settings"], value, GROUPS),
+            // An empty one here is no reason to drop the other's.
+            "quickCss" if value == "" => {}
+            _ => merged[key] = value,
+        }
+    }
+    merged
+}
+
 fn push_v1(base: String, auth: String) {
+    let request = json!({
+        "method": "GET",
+        "path": format!("{base}/v1/settings"),
+        "headers": { "Authorization": &auth, "Accept": "application/octet-stream" },
+    });
+    rest::external(&request, move |result| match result {
+        Ok(response) if response.status == 404 => upload_v1(base, auth, None),
+        result => answer(result, move |response| match inflated(&response.bytes) {
+            // Written over, settings that only the cloud has would be lost.
+            None => report("Could not read the settings in the cloud, so nothing was sent.".to_owned()),
+            cloud => upload_v1(base, auth, cloud),
+        }),
+    });
+}
+
+fn upload_v1(base: String, auth: String, cloud: Option<Value>) {
     let generation = PUSH_GEN.load(Ordering::Acquire);
-    let blob = json!({
+    let ours = json!({
         "settings": settings_model::export(keys(None))["settings"].take(),
         "quickCss": styles::get_quick_css(),
     });
+    let blob = over_cloud(cloud, ours);
     let body = miniz_oxide::deflate::compress_to_vec(blob.to_string().as_bytes(), 6);
     let request = json!({
         "method": "PUT",
@@ -1166,7 +1217,7 @@ fn delete_settings() {
             "headers": { "Authorization": auth.clone() },
         });
         rest::external(&req, move |result| match result {
-            Ok(response) if response.status == 404 => {
+            Ok(response) if lacks(&response) => {
                 save(|state| state["versions"][&base_fallback] = Value::from("v1"));
                 call(
                     "DELETE",
@@ -1557,7 +1608,55 @@ pub fn render(g: &Gpui) -> Div {
 
 #[cfg(test)]
 mod tests {
+    use super::{Response, lacks, over_cloud};
     use serde_json::{Value, json};
+
+    #[test]
+    fn a_push_keeps_what_only_the_cloud_has() {
+        let cloud = json!({
+            "settings": {
+                "useQuickCss": true,
+                "plugins": {
+                    "OnlyThere": { "enabled": true },
+                    "Both": { "enabled": false, "old": 1, "users": { "1": "gone here" } },
+                },
+            },
+            "quickCss": "body {}",
+            "dataStore": [["a", 1]],
+        });
+        let ours = json!({
+            "settings": { "plugins": { "Both": { "enabled": true, "users": { "2": "new" } }, "OnlyHere": { "enabled": true } } },
+            "quickCss": "",
+        });
+        let merged = json!({
+            "settings": {
+                "useQuickCss": true,
+                "plugins": {
+                    "OnlyThere": { "enabled": true },
+                    "Both": { "enabled": true, "old": 1, "users": { "2": "new" } },
+                    "OnlyHere": { "enabled": true },
+                },
+            },
+            "quickCss": "body {}",
+            "dataStore": [["a", 1]],
+        });
+        assert_eq!(over_cloud(Some(cloud), ours.clone()), merged);
+        assert_eq!(over_cloud(None, ours.clone()), ours);
+    }
+
+    #[test]
+    fn an_unknown_address_is_a_missing_one_also_when_it_leads_to_a_website() {
+        let status = |status| {
+            lacks(&Response {
+                status,
+                headers: Default::default(),
+                text: String::new(),
+                bytes: Vec::new(),
+            })
+        };
+        assert!(status(302) && status(404));
+        assert!(!status(200) && !status(401) && !status(304) && !status(500));
+    }
 
     #[test]
     fn allowing_access_stays_in_discord_and_saves_the_secret() {
