@@ -8,10 +8,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 
 use super::row::Row;
-use crate::api::SharedString;
-use crate::api::styles::parse_css_color;
 use crate::components::gpui::allocate;
-use crate::patches::better_activities::{self, Child};
 use crate::plugins::natives;
 
 const MOST_LABELS: usize = 8192;
@@ -19,7 +16,6 @@ const MOST_TEXT: usize = 512;
 const MOST_PARTS: usize = 8;
 /// The counts in front of the text of an `Arc<str>`.
 const ARC_TEXT: usize = 16;
-const NORMAL: f32 = 400.0;
 
 pub(super) const CHAT: u8 = 1;
 pub(super) const MENTIONS: u8 = 2;
@@ -40,22 +36,9 @@ struct Key {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Label {
     pub name: String,
-    rest: Vec<Part>,
+    rest: Vec<String>,
     /// Mentions come without their @.
     no_at_sign: bool,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct Part {
-    text: String,
-    color: Color,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Color {
-    Fixed([f32; 4]),
-    /// The name's own color, this much lighter or darker.
-    Name(f32),
 }
 
 impl Label {
@@ -68,15 +51,7 @@ impl Label {
                 .into_iter()
                 .flatten()
                 .take(MOST_PARTS)
-                .filter_map(|part| {
-                    Some(Part {
-                        text: text(&part["text"])?,
-                        color: match part["color"].as_str().and_then(parse_css_color) {
-                            Some((color, _)) => Color::Fixed(color),
-                            None => Color::Name(part["brightness"].as_f64().unwrap_or(0.0) as f32 / 100.0),
-                        },
-                    })
-                })
+                .filter_map(|part| text(&part["text"]))
                 .collect(),
             no_at_sign: label["noAtSign"] == true,
         })
@@ -90,45 +65,9 @@ impl Label {
     pub(super) fn text(&self) -> String {
         let mut text = self.name.clone();
         for part in &self.rest {
-            text.push_str(&part.text);
+            text.push_str(part);
         }
         text
-    }
-
-    /// The name Phoenix built with the other parts behind it.
-    ///
-    /// # Safety
-    ///
-    /// `name` is an owned element, which the line takes over.
-    pub(super) unsafe fn behind(&self, name: usize, color: Option<[f32; 4]>) -> usize {
-        let Some(native) = better_activities::native().filter(|_| name != 0 && !self.rest.is_empty()) else {
-            return name;
-        };
-        // SAFETY: the caller's promise, and every other element is built here.
-        unsafe {
-            let mut line = native.push_element(native.line(0.0), name);
-            for part in &self.rest {
-                let shown = native.styled(native.line(0.0), |style| {
-                    style.put(style.layout.font_weight, 1u32);
-                    style.put(style.layout.font_weight + 4, NORMAL);
-                    if let Some(color) = part.color.over(color) {
-                        style.put(style.layout.text_color, 1u32);
-                        style.put(style.layout.text_color + 4, color);
-                    }
-                });
-                line = native.push_element(line, native.push(shown, &Child::text(SharedString::owned(&part.text))));
-            }
-            line
-        }
-    }
-}
-
-impl Color {
-    fn over(self, name: Option<[f32; 4]>) -> Option<[f32; 4]> {
-        match self {
-            Color::Fixed(color) => Some(color),
-            Color::Name(more) => name.map(|[h, s, l, a]| [h, s, (l * (1.0 + more)).clamp(0.0, 1.0), a]),
-        }
     }
 }
 
@@ -245,17 +184,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_label_keeps_its_parts_and_their_colors() {
+    fn a_label_keeps_its_parts() {
         let label = Label::parse(&json!({
             "name": "nobody",
-            "rest": [{ "text": " [Nobody]", "brightness": -50 }, { "text": " (@nobody)", "color": "#ff0000" }, {}],
+            "rest": [{ "text": " [Nobody]" }, { "text": " (@nobody)" }, {}],
         }))
         .unwrap();
         assert_eq!(label.text(), "nobody [Nobody] (@nobody)");
-        let blue = Some([0.5, 1.0, 0.6, 1.0]);
-        assert_eq!(label.rest[0].color.over(blue), Some([0.5, 1.0, 0.3, 1.0]));
-        assert_eq!(label.rest[0].color.over(None), None);
-        assert_eq!(label.rest[1].color.over(blue), Some([0.0, 1.0, 0.5, 1.0]));
         assert_eq!(Label::parse(&json!({ "rest": [] })), None);
     }
 

@@ -304,22 +304,16 @@ extern "C-unwind" fn header_name(
     .unwrap_or_default();
     let (name, len) = label
         .as_ref()
+        // Phoenix measures the name it is given, so the other parts have to be in it to get their room.
         // SAFETY: the name is ours to hand on, so ours to give up.
-        .and_then(|label| unsafe { labels::arc_instead(name, &label.name) })
+        .and_then(|label| unsafe { labels::arc_instead(name, &label.text()) })
         .unwrap_or((name, len));
     let passed = color
         .as_ref()
         .map_or(native, |color| std::ptr::from_ref(color) as usize);
-    // SAFETY: as above, and before the builder is done with the color.
-    let drawn = unsafe { NameColor::read(passed) };
     // SAFETY: set before the entry is patched.
     let original: HeaderName = unsafe { std::mem::transmute(HEADER_NAME.load(Ordering::Acquire)) };
-    let built = original(a, name, len, passed, e, f, g, h, i, j);
-    match label {
-        // SAFETY: the builder returns an element it owns.
-        Some(label) => unsafe { label.behind(built, drawn) },
-        None => built,
-    }
+    original(a, name, len, passed, e, f, g, h, i, j)
 }
 
 /// Whether `function` reads the text behind the counts of its second argument and gives up one of them.

@@ -1076,12 +1076,11 @@ declare namespace Equicord {
         /** Sends "equicord:name-shown" with { guildId, userId, name, channelId, messageId } once for each name drawn in these
          * places, the name as Phoenix shows it. Asks again about all of them when called again. */
         watchNames?(places: { messages?: boolean; mentions?: boolean; memberList?: boolean; }): void;
-        /** What to draw for a name of "equicord:name-shown". A member list only shows the first part. `color` is hex, rgb()
-         * or hsl(), without one a part has the name's color, `brightness` percent lighter or darker. */
+        /** What to draw for a name of "equicord:name-shown". A member list only shows the first part. */
         setNameLabel?(guildId: string | null, userId: string, name: string, label: {
             name: string;
             noAtSign?: boolean;
-            rest: { text: string; color?: string; brightness?: number; }[];
+            rest: { text: string; }[];
         }): void;
         /** Shows the buttons over a message as they are while Shift is held. */
         expandMessageButtons?(enabled: boolean): void;

@@ -233,8 +233,8 @@ fn a_name_is_labelled_in_place_of_changing_the_message() {
     assert_eq!(
         label[4]["rest"],
         json!([
-            { "text": " [1]", "brightness": -25 },
-            { "text": " (@nobody)", "brightness": -25 },
+            { "text": " [1]" },
+            { "text": " (@nobody)" },
         ])
     );
 }

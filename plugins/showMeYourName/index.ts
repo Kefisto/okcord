@@ -178,35 +178,41 @@ const settings = definePluginSettings({
         default: "{custom, friend, nick} [{display}] (@{user})",
         isValid: isValidTemplate,
     },
+    // Phoenix measures a name as one text of one color, so these are only kept for Vencord's settings.
     customNameColor: {
         type: OptionType.STRING,
         description: 'The color to use for the custom name you assigned a user if it\'s not the first displayed. Accepts any valid CSS input. Use "Role" to follow the user\'s top role colors, nitro effect colors, or IRCColors color if enabled. Use "Role+-#" to adjust the brightness by that percentage (ex: "Role+15")',
         default: "Role-25",
         isValid: isValidColor,
+        hidden: true,
     },
     friendNameColor: {
         type: OptionType.STRING,
         description: 'The color to use for a friend\'s nickname if it\'s not the first displayed. Accepts any valid CSS input. Use "Role" to follow the user\'s top role colors, nitro effect colors, or IRCColors color if enabled. Use "Role+-#" to adjust the brightness by that percentage (ex: "Role+15")',
         default: "Role-25",
         isValid: isValidColor,
+        hidden: true,
     },
     nicknameColor: {
         type: OptionType.STRING,
         description: 'The color to use for the nickname if it\'s not the first displayed. Accepts any valid CSS input. Use "Role" to follow the user\'s top role colors, nitro effect colors, or IRCColors color if enabled. Use "Role+-#" to adjust the brightness by that percentage (ex: "Role+15")',
         default: "Role-25",
         isValid: isValidColor,
+        hidden: true,
     },
     displayNameColor: {
         type: OptionType.STRING,
         description: 'The color to use for the display name if it\'s not the first displayed. Accepts any valid CSS input. Use "Role" to follow the user\'s top role colors, nitro effect colors, or IRCColors color if enabled. Use "Role+-#" to adjust the brightness by that percentage (ex: "Role+15")',
         default: "Role-25",
         isValid: isValidColor,
+        hidden: true,
     },
     usernameColor: {
         type: OptionType.STRING,
         description: 'The color to use for the username if it\'s not the first displayed. Accepts any valid CSS input. Use "Role" to follow the user\'s top role colors, nitro effect colors, or IRCColors color if enabled. Use "Role+-#" to adjust the brightness by that percentage (ex: "Role+15")',
         default: "Role-25",
         isValid: isValidColor,
+        hidden: true,
     },
     triggerNameRerender: {
         type: OptionType.BOOLEAN,
@@ -430,20 +436,6 @@ function rewriteMessageNames(msg: Record<string, any>): boolean {
     return changed;
 }
 
-const COLOR_SETTINGS: Record<string, "customNameColor" | "friendNameColor" | "nicknameColor" | "displayNameColor" | "usernameColor"> = {
-    custom: "customNameColor",
-    friend: "friendNameColor",
-    nick: "nicknameColor",
-    display: "displayNameColor",
-    user: "usernameColor",
-};
-
-function colorOf(type: string): { color?: string; brightness?: number; } {
-    const color = settings.store[COLOR_SETTINGS[type]]?.trim() ?? "";
-    if (!color.toLowerCase().startsWith("role")) return { color };
-    return { brightness: parseInt(ROLE_COLOR_PATTERN.exec(color)?.[1] ?? "0", 10) || 0 };
-}
-
 interface ShownName {
     guildId: string | null;
     userId: string;
@@ -470,7 +462,7 @@ function labelName({ guildId, userId, name, channelId, messageId }: ShownName): 
     setNameLabel?.(guildId, userId, name, {
         name: first.name,
         noAtSign: settings.store.hideDefaultAtSign,
-        rest: rest.map(part => ({ text: `${separator}${part.prefix}${part.name}${part.suffix}`, ...colorOf(part.type) })),
+        rest: rest.map(part => ({ text: `${separator}${part.prefix}${part.name}${part.suffix}` })),
     });
 }
 
