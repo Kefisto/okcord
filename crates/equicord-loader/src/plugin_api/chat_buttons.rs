@@ -1189,6 +1189,7 @@ extern "C-unwind" fn compose(out: usize, pane: usize, channel: u64, a: usize, b:
     let _ = std::panic::catch_unwind(|| unsafe {
         super::composer::remember(pane, channel, c);
         crate::chat::pane::remember(channel, c);
+        crate::chat::edits::drawn(pane);
         crate::chat::uploads::remember(channel, c);
     });
     built

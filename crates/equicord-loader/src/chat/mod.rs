@@ -2,7 +2,7 @@
 //! reply and edit commands. Every surface is located and hooked on its own, so one that moved leaves the others.
 
 mod channels;
-mod edits;
+pub(crate) mod edits;
 mod emojis;
 mod hover_bar;
 pub(crate) mod labels;
