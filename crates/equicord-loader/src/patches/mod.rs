@@ -94,4 +94,6 @@ pub mod unlimited_accounts;
 pub mod unlocked_avatar_zoom;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod video_window;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod voice_double_click;
 pub mod volume_booster;

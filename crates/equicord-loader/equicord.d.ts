@@ -975,6 +975,9 @@ declare namespace Equicord {
         /** Toggles self mute or self deafen the way Phoenix's keybinds do. False when it can't. */
         toggleSelfMute?(): boolean;
         toggleSelfDeaf?(): boolean;
+        /** Whether the first click on a voice or stage channel in the channel list does nothing and the second one within
+         * half a second joins. Rows of the call you are in keep opening on one click. Windows x64 only. */
+        holdVoiceRowClicks?(enabled: boolean): void;
         /** Shows the picture at an https or base64 data address as a user's avatar everywhere, null takes it back. False past
          * 20000 users. Keep data small, Phoenix copies it for every avatar it draws.
          * A picture that is already on screen changes when Phoenix draws it again. x86-64 only. */
