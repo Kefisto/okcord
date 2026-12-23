@@ -464,6 +464,100 @@ unsafe extern "C-unwind" fn send(
     *out = wrapped(method, path, *out);
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+static BOXED: OnceLock<rest::BoxedRequest> = OnceLock::new();
+#[cfg(all(windows, target_arch = "x86_64"))]
+static BOXER: AtomicUsize = AtomicUsize::new(0);
+#[cfg(all(windows, target_arch = "x86_64"))]
+static REQUEST_POLL: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+unsafe extern "C" {
+    fn eq_box_request();
+}
+
+// The boxer returns the future and its vtable in rax:rdx, like send_bytes.
+#[cfg(all(windows, target_arch = "x86_64"))]
+core::arch::global_asm!(
+    ".globl eq_box_request",
+    ".p2align 4",
+    "eq_box_request:",
+    "    sub rsp, 0x38",
+    "    mov rdx, rcx",
+    "    lea rcx, [rsp + 0x20]",
+    "    call {request}",
+    "    mov rax, [rsp + 0x20]",
+    "    mov rdx, [rsp + 0x28]",
+    "    add rsp, 0x38",
+    "    ret",
+    request = sym box_request,
+);
+
+// Many callers have send_bytes inlined, but each boxes the future it fills, and it holds what send_bytes is given.
+#[cfg(all(windows, target_arch = "x86_64"))]
+unsafe extern "C-unwind" fn box_request(out: *mut [usize; 2], future: *mut u8) {
+    let boxer = BOXER.load(Ordering::Acquire);
+    let Some(at) = BOXED.get() else {
+        return rest::eq_call_fat(future as usize, 0, 0, 0, 0, 0, boxer, out);
+    };
+    let word = |offset: usize| future.add(offset).cast::<usize>();
+    let method = future.add(at.method);
+    let mut path = [*word(at.route), *word(at.len)];
+    let refused = edit(
+        *word(at.client),
+        method,
+        path[0] as *const u8,
+        path[1],
+        *word(at.body) as *const u64,
+        *word(at.options) as *mut u64,
+        &mut [0; 2],
+        &mut path,
+    );
+    word(at.route).write(path[0]);
+    word(at.len).write(path[1]);
+    let name = method_name(*method);
+    rest::eq_call_fat(future as usize, 0, 0, 0, 0, 0, boxer, out);
+    let boxed = (*out)[0];
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let route = std::str::from_utf8(std::slice::from_raw_parts(path[0] as *const u8, path[1])).unwrap_or_default();
+        rest::polled::note(boxed, refused, name, route);
+    }));
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+unsafe extern "C-unwind" fn poll_request(out: *mut u64, future: usize, cx: usize) -> *mut u64 {
+    if catch_unwind(|| rest::polled::is_refused(future)).unwrap_or(false) {
+        out.cast::<RefusedPoll>().write(refuse(0, 0));
+        return out;
+    }
+    let original: extern "C-unwind" fn(*mut u64, usize, usize) -> *mut u64 =
+        std::mem::transmute(REQUEST_POLL.load(Ordering::Acquire));
+    let returned = original(out, future, cx);
+    let _ = catch_unwind(AssertUnwindSafe(|| rest::polled::answered(future, out)));
+    returned
+}
+
+/// Hooks where every request passes. False where that place is unknown, then only the callers of send_bytes are seen.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn hook_requests(native: &rest::Native, hooks: &mut Vec<(usize, usize, &'static AtomicUsize)>) -> bool {
+    let boxed = match &native.boxed {
+        Ok(boxed) => boxed,
+        Err(error) => {
+            log(&format!("messages: some requests stay unseen ({error})"));
+            return false;
+        }
+    };
+    let _ = BOXED.set(*boxed);
+    hooks.push((boxed.boxer, eq_box_request as *const () as usize, &BOXER));
+    hooks.push((boxed.poll, poll_request as *const () as usize, &REQUEST_POLL));
+    true
+}
+
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+fn hook_requests(_: &rest::Native, _: &mut Vec<(usize, usize, &'static AtomicUsize)>) -> bool {
+    false
+}
+
 // The method outlives the call and the route is borrowed for it.
 #[cfg(target_arch = "x86_64")]
 unsafe fn wrapped(method: *const u8, path: [usize; 2], future: [usize; 2]) -> [usize; 2] {
@@ -1250,7 +1344,9 @@ pub fn install(image: &Image) -> String {
     };
     if let Ok(layout) = edits {
         let _ = LAYOUT.set(layout);
-        hooks.push((native.send_bytes, eq_send_bytes as *const () as usize, &SEND_BYTES));
+        if !hook_requests(native, &mut hooks) {
+            hooks.push((native.send_bytes, eq_send_bytes as *const () as usize, &SEND_BYTES));
+        }
     }
     let local_delete = locate_local_delete(image).ok();
     if let Some(addr) = local_delete {

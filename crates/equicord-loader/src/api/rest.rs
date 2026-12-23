@@ -82,10 +82,14 @@ fn offered(event: &str, method: &str, route: &str, status: u16, body: &[u8]) -> 
     let next = next.get("body")?.get();
     (next.starts_with(['{', '[']) && next != body).then(|| next.as_bytes().to_vec())
 }
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub(crate) use native::Native;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) use native::eq_call_fat;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use native::wrap_reply;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) use native::{BoxedRequest, polled};
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub use native::{Layout, StaticBytesVtable, defaults, install, put_body, resolved, take_bytes};
 
@@ -610,6 +614,83 @@ mod native {
         pub(crate) token: TokenField,
         pub(crate) spawn_args: SpawnArgs,
         pub(crate) reply: ReplyField,
+        #[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
+        pub(crate) boxed: Result<BoxedRequest, String>,
+    }
+
+    /// Where every request passes, also the ones of callers that have send_bytes inlined: the function that moves the
+    /// future to the heap, the future's poll, and where the future keeps what send_bytes was given.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(crate) struct BoxedRequest {
+        pub(crate) boxer: usize,
+        pub(crate) poll: usize,
+        pub(crate) client: usize,
+        pub(crate) method: usize,
+        pub(crate) route: usize,
+        pub(crate) len: usize,
+        pub(crate) body: usize,
+        pub(crate) options: usize,
+    }
+
+    // send_bytes only fills the future from its arguments and boxes it.
+    fn boxed_request(image: &Image, send_bytes: usize, vtable: usize, poll: usize) -> Result<BoxedRequest, String> {
+        const FUTURE: i64 = 0x80;
+        if !matches!(arguments::abi(image), Ok(arguments::Abi::Win64)) {
+            return Err("only read on Windows x64".to_owned());
+        }
+        let (start, end) = image.function_bounds(send_bytes).ok_or("send_bytes has no bounds")?;
+        let loads_vtable: Vec<usize> = image
+            .lea_refs(vtable)
+            .into_iter()
+            .filter_map(|site| image.function_start(site))
+            .collect();
+        let mut found = None;
+        flow::walk::<()>(image, start, end, |insn, state| {
+            let Op::Call(ops::Target::Direct(boxer)) = insn.op else {
+                return ControlFlow::Continue(());
+            };
+            let flow::Value::Stack(future) = state.argument(0) else {
+                return ControlFlow::Continue(());
+            };
+            let (mut arguments, mut method) = ([None; 6], None);
+            for at in (0..FUTURE).step_by(8) {
+                match state.pointee(flow::Value::Stack(future + at)) {
+                    flow::Value::Argument(n) if usize::from(n) < arguments.len() => {
+                        arguments[usize::from(n)] = Some(at as usize);
+                    }
+                    flow::Value::Loaded {
+                        from: flow::Holder::Argument(1),
+                        offset,
+                        ..
+                    } => method = method.or(usize::try_from(at - offset).ok()),
+                    _ => {}
+                }
+            }
+            if loads_vtable.contains(&boxer) {
+                found = Some((boxer, arguments, method));
+            }
+            ControlFlow::Break(())
+        });
+        let Some((boxer, [Some(client), None, Some(route), Some(len), Some(body), Some(options)], Some(method))) =
+            found
+        else {
+            return Err(format!(
+                "the future of a request is laid out unlike expected ({found:x?})"
+            ));
+        };
+        if image.function_bounds(poll).is_none_or(|(start, _)| start != poll) {
+            return Err(format!("the poll of a request at {poll:#x} is no function"));
+        }
+        Ok(BoxedRequest {
+            boxer,
+            poll,
+            client,
+            method,
+            route,
+            len,
+            body,
+            options,
+        })
     }
 
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1766,6 +1847,7 @@ mod native {
             token: token_field(image)?,
             spawn_args: spawn_args(image)?,
             reply,
+            boxed: boxed_request(image, send_bytes, vtable, poll),
         })
     }
 
@@ -2017,7 +2099,7 @@ mod native {
     }
 
     #[cfg(target_arch = "x86_64")]
-    struct Reply {
+    pub(crate) struct Reply {
         inner: Option<[usize; 2]>,
         event: &'static str,
         method: &'static str,
@@ -2042,19 +2124,103 @@ mod native {
         poll: poll_reply,
     };
 
+    /// The event a plugin waits for the reply under, None for a reply nobody rewrites.
+    #[cfg(target_arch = "x86_64")]
+    fn wanted_reply(method: &str, route: &str) -> Option<&'static str> {
+        let event = super::reply_event(method, route)?;
+        let wanted = crate::api::gateway::has_before(event)
+            || super::refusal_event(event).is_some_and(crate::api::gateway::has_before);
+        (wanted && !OWN_REQUEST.get()).then_some(event)
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) mod polled {
+        //! Replies rewritten where Phoenix polls a request, for callers that know the poll and never read the vtable.
+
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use super::{NATIVE, OK, Reply, rewrite_reply, wanted_reply};
+
+        /// Enough for all that run at once. An entry of a dropped request goes when its address is used again.
+        const MOST_WAITING: usize = 512;
+
+        pub(crate) enum Waiting {
+            Refused,
+            Reply(Reply),
+        }
+
+        static WAITING: Mutex<Vec<(usize, Waiting)>> = Mutex::new(Vec::new());
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+
+        /// Notes what is to happen when the request at `future` is polled.
+        pub(crate) fn note(future: usize, refused: bool, method: Option<&'static str>, route: &str) {
+            let waiting = match method {
+                _ if refused => Some(Waiting::Refused),
+                Some(method) => wanted_reply(method, route).map(|event| {
+                    Waiting::Reply(Reply {
+                        inner: None,
+                        event,
+                        method,
+                        route: route.to_owned(),
+                    })
+                }),
+                None => None,
+            };
+            if waiting.is_none() && COUNT.load(Ordering::Acquire) == 0 {
+                return;
+            }
+            let mut all = WAITING.lock().unwrap_or_else(|error| error.into_inner());
+            all.retain(|(at, _)| *at != future);
+            if let Some(waiting) = waiting {
+                if all.len() >= MOST_WAITING {
+                    all.remove(0);
+                }
+                all.push((future, waiting));
+            }
+            COUNT.store(all.len(), Ordering::Release);
+        }
+
+        fn take(future: usize, only_refused: bool) -> Option<Waiting> {
+            if COUNT.load(Ordering::Acquire) == 0 {
+                return None;
+            }
+            let mut all = WAITING.lock().unwrap_or_else(|error| error.into_inner());
+            let at = all
+                .iter()
+                .position(|(at, waiting)| *at == future && (!only_refused || matches!(waiting, Waiting::Refused)))?;
+            let (_, waiting) = all.remove(at);
+            COUNT.store(all.len(), Ordering::Release);
+            Some(waiting)
+        }
+
+        pub(crate) fn is_refused(future: usize) -> bool {
+            take(future, true).is_some()
+        }
+
+        /// # Safety
+        ///
+        /// `out` is what the poll of the request at `future` just wrote.
+        pub(crate) unsafe fn answered(future: usize, out: *mut u64) {
+            if *out != OK {
+                return;
+            }
+            if let Some(Waiting::Reply(reply)) = take(future, false)
+                && let Some(Ok(native)) = NATIVE.get()
+            {
+                rewrite_reply(native.reply, native.static_bytes, out, &reply);
+            }
+        }
+    }
+
     // Wraps the future send_bytes made for Phoenix, so plugins see the reply before Phoenix decodes it.
     // Builds whose send_bytes returns the bare future poll it without its vtable, so there it stays unwrapped.
     #[cfg(target_arch = "x86_64")]
     pub(crate) fn wrap_reply(method: &'static str, route: &str, future: [usize; 2]) -> [usize; 2] {
-        let Some(event) = super::reply_event(method, route) else {
+        let wrappable = matches!(NATIVE.get(), Some(Ok(native)) if native.send_vtable.is_none());
+        let Some(event) = wanted_reply(method, route).filter(|_| wrappable) else {
             return future;
         };
-        let wrappable = matches!(NATIVE.get(), Some(Ok(native)) if native.send_vtable.is_none());
-        let wanted = crate::api::gateway::has_before(event)
-            || super::refusal_event(event).is_some_and(crate::api::gateway::has_before);
-        if !wrappable || OWN_REQUEST.get() || !wanted {
-            return future;
-        }
         let reply = Reply {
             inner: Some(future),
             event,
@@ -2870,6 +3036,24 @@ mod tests {
             pins.pin("token.no_token_offset", Offset(token.no_token));
             pins.pin("reply.bytes_offset", Offset(native.reply.bytes));
             pins.pin("reply.status_offset", Offset(native.reply.status));
+            if variable == "EQUICORD_TEST_PE" {
+                let boxed = native
+                    .boxed
+                    .clone()
+                    .unwrap_or_else(|error| panic!("{variable}: {error}"));
+                pins.address("boxed.boxer", boxed.boxer);
+                pins.address("boxed.poll", boxed.poll);
+                for (name, at) in [
+                    ("client", boxed.client),
+                    ("method", boxed.method),
+                    ("route", boxed.route),
+                    ("len", boxed.len),
+                    ("body", boxed.body),
+                    ("options", boxed.options),
+                ] {
+                    pins.pin(&format!("boxed.{name}_offset"), Offset(at));
+                }
+            }
             if !image.arm64 {
                 assert_eq!(native.spawn_args, super::native::SpawnArgs::ZeroThenLocation);
                 assert!(!native.returns_bare_future(), "{variable}: replies cannot be rewritten");
