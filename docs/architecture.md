@@ -39,6 +39,8 @@ The two tools are separate workspaces on purpose. Their GUI, download and TLS de
 
 Stable, PTB and Canary switched to Phoenix run from a `phoenix-<version>` folder, and an update goes into a new one that is named in `install-state/phoenix.toml`. `patches/repatch/` watches that file and patches the new folder the way the Equilotl installer does, before Phoenix restarts into it.
 
+On Windows `start_guard.rs` counts starts that end within a minute without an orderly exit. After two in a row Phoenix starts once without the loader, and an update that `components/settings/tabs/updater.rs` installed before them is taken back.
+
 ## What happens at attach
 
 `lib.rs` holds the entry points (`DllMain` on Windows, a constructor elsewhere) and `on_attach`, which runs before Phoenix's own code does:

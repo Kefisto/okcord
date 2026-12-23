@@ -13,6 +13,8 @@ RU
 4. Настройки Discord, раздел Okcord, Plugins. Включай плагины по одному.
    Первый запуск может быть секунд на 10 дольше.
 
+Мод обновляется сам, новая версия включается при следующем запуске Discord.
+Выключить: Настройки, Updater.
 После обновления Discord мод может пропасть, тогда запусти install.bat ещё раз.
 Windows может предупредить о неизвестном издателе: файлы не подписаны.
 Если Discord вылетает, запусти uninstall.bat и напиши баг, приложи %LOCALAPPDATA%\Okcord\okcord.log.
@@ -30,6 +32,8 @@ Client mods are against Discord's terms, an account can be disabled. Use a spare
    uninstall.bat  removes the mod and restores the file.
 4. Discord settings, Okcord, Plugins. Turn plugins on one by one.
 
+The mod updates itself, the new version runs from the next start of Discord on.
+To turn that off: Settings, Updater.
 If an update of Discord removes the mod, run install.bat again.
 Windows may warn about an unknown publisher, the files are not signed.
 If Discord crashes, run uninstall.bat and report it with %LOCALAPPDATA%\Okcord\okcord.log. Read the log before you post it.

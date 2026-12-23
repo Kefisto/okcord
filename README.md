@@ -36,7 +36,7 @@ Added to Equicord 2:
 
 **Windows x64:** get `okcord-win-x64.zip` from the [latest release](https://github.com/Kefisto/okcord/releases/latest), unpack it and run `try-once.bat`. It closes a running Phoenix first, so a call ends. It starts Phoenix once with the mod and changes no files. `install.bat` keeps it, `uninstall.bat` takes it out again.
 
-You need Discord Phoenix, the mod does nothing for the old client. The files are not signed, so Windows may warn about an unknown publisher. After a Discord update the mod can be gone, run `install.bat` again then.
+You need Discord Phoenix, the mod does nothing for the old client. The files are not signed, so Windows may warn about an unknown publisher. The mod updates itself, checked against the checksum GitHub has of the release, and the new version runs from the next start of Discord on (Settings, Updater, to turn it off). When Discord goes down twice in a row while starting, it starts once without the mod, and an update that did it is taken back. After a Discord update the mod can be gone, run `install.bat` again then.
 
 Turn plugins on in Discord's settings under **Okcord**. If Discord crashes, run `uninstall.bat` and look at `%LOCALAPPDATA%\Okcord\okcord.log`. Read a log before you post it.
 
@@ -61,7 +61,7 @@ just uninject   # removes it again
 
 On Linux, `just launch /path/to/discord-phoenix`.
 
-The log on Linux is `~/.local/share/okcord/okcord.log`. The updater inside the mod is off, new versions are only on the releases page.
+The log on Linux is `~/.local/share/okcord/okcord.log`. The updater inside the mod only works on Windows.
 
 ## По-русски
 

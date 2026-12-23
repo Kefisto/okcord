@@ -107,6 +107,14 @@ fn repatch(root: &Path, running: &Path, record: &Path, lib: &Path) -> Result<Opt
     }
     Ok(match patch(lib, &exe)? {
         Patched::Now => {
+            // The mod runs without them, only a bad update could not be taken back there.
+            #[cfg(windows)]
+            if let Err(err) = crate::components::settings::tabs::updater::carry_over(lib, &dir) {
+                log(&format!(
+                    "repatch: could not keep the version before an update in {}: {err}",
+                    dir.display()
+                ));
+            }
             #[cfg(windows)]
             for name in [
                 load_config::BRANDING_RECORD,
@@ -207,6 +215,9 @@ mod tests {
         let record = root.join("install-state/phoenix.toml");
         let running = root.join("phoenix-2.0.1");
         std::fs::write(running.join(load_config::BRANDING_RECORD), b"branded").unwrap();
+        for (name, bytes) in [("lib.old-1", "older"), ("lib.old-2", "old"), ("lib.refused", "9.9.9")] {
+            std::fs::write(root.join(name), bytes).unwrap();
+        }
 
         assert_eq!(
             repatch(&root, &running, &record, &root.join("lib")),
@@ -217,6 +228,9 @@ mod tests {
         );
         assert_eq!(std::fs::read(dir.join("version.dll")).unwrap(), b"loader bytes");
         assert!(dir.join(load_config::BRANDING_RECORD).is_file());
+        assert_eq!(std::fs::read(dir.join("version.dll.old-2")).unwrap(), b"old");
+        assert_eq!(std::fs::read(dir.join("version.dll.refused")).unwrap(), b"9.9.9");
+        assert!(!dir.join("version.dll.old-1").exists());
         assert_eq!(repatch(&root, &running, &record, &root.join("lib")), Ok(None));
         std::fs::remove_dir_all(&root).unwrap();
     }

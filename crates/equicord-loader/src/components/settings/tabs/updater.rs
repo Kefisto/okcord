@@ -3,6 +3,7 @@ use std::borrow::Cow;
 use std::ffi::c_void;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -10,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::REPO_URL;
 use crate::api::{rest, settings_model};
@@ -21,17 +23,27 @@ use crate::plugin_api::notifications;
 
 const REPO: &str = "Kefisto/okcord";
 const HASH: &str = env!("EQUICORD_GIT_HASH");
-// REPO's releases are upstream's, installing one would replace this fork. Point REPO at the fork's own
-// repository before turning this on.
-const HAS_RELEASES: bool = false;
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+// Only Windows builds are published.
+const HAS_RELEASES: bool = cfg!(windows);
+const FIRST_CHECK: Duration = Duration::from_secs(60);
+// Discord stays open for days in the tray.
+const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const BUILD_URL: &str = concat!("https://github.com/Kefisto/okcord/commit/", env!("EQUICORD_GIT_HASH"));
 const SOURCE: &str = env!("EQUICORD_SOURCE_DIR");
 #[cfg(windows)]
-const ASSET: &str = "okcord.dll";
+const ASSET: &str = "okcord.dll.zlib";
 #[cfg(target_os = "macos")]
-const ASSET: &str = "libokcord.dylib";
+const ASSET: &str = "libokcord.dylib.zlib";
 #[cfg(target_os = "linux")]
-const ASSET: &str = "libokcord.so";
+const ASSET: &str = "libokcord.so.zlib";
+#[cfg(windows)]
+const LIBRARY: &str = "okcord.dll";
+#[cfg(target_os = "macos")]
+const LIBRARY: &str = "libokcord.dylib";
+#[cfg(target_os = "linux")]
+const LIBRARY: &str = "libokcord.so";
+const LIBRARY_LIMIT: usize = 256 << 20;
 #[cfg(windows)]
 const MAGIC: &[u8] = b"MZ";
 #[cfg(target_os = "linux")]
@@ -56,21 +68,37 @@ struct Commit {
 
 type Commits = Vec<Commit>;
 
+// The library in a release, compressed. GitHub makes the checksum of what was uploaded.
+#[derive(Clone, Debug, PartialEq)]
+struct Download {
+    version: String,
+    url: String,
+    size: usize,
+    sha256: String,
+}
+
 #[derive(Clone)]
 enum State {
     Idle,
     Checking,
     UpToDate,
     Newer(Commits),
-    // The download URL and size of a release asset. None in dev builds, which rebuild instead.
-    Outdated(String, Commits, Option<(String, usize)>),
+    // Dev builds have no download, they rebuild instead.
+    Outdated(String, Commits, Option<Download>),
     Updating(&'static str),
     Updated,
     Failed(Cow<'static, str>),
 }
 
+const OLD: &str = ".old-";
+const BAD: &str = ".bad";
+// The version that was taken back is not installed again by itself.
+const REFUSED: &str = ".refused";
+
 static STATE: Mutex<State> = Mutex::new(State::Idle);
 static AUTO: AtomicBool = AtomicBool::new(false);
+// The version the user was last told about, so the repeated check tells it once.
+static TOLD: Mutex<Option<Option<String>>> = Mutex::new(None);
 
 /// Whether the last check found a newer version that is not installed yet.
 pub(crate) fn is_outdated() -> bool {
@@ -109,7 +137,7 @@ fn set(state: State) {
     };
     *STATE.lock().unwrap_or_else(|err| err.into_inner()) = state;
     if notify && settings_model::get("autoUpdateNotification") {
-        notifications::show("Okcord has been updated!");
+        notifications::show("Okcord has been updated! Restart Discord to use the new version.");
     }
 }
 
@@ -165,15 +193,152 @@ fn aside(path: &Path) -> std::io::Result<PathBuf> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    moved.push(format!(".old-{stamp}"));
+    moved.push(format!("{OLD}{stamp}"));
     fs::rename(path, &moved).map(|()| PathBuf::from(moved))
+}
+
+fn beside(live: &Path, mark: &str) -> Vec<PathBuf> {
+    let prefix = format!("{}{mark}", live.file_name().unwrap_or_default().to_string_lossy());
+    let entries = live.parent().and_then(|dir| fs::read_dir(dir).ok());
+    let mut found: Vec<PathBuf> = entries
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|entry| entry.path())
+        .collect();
+    found.sort();
+    found
+}
+
+// The versions an update moved aside are kept until the new one has started well.
+pub fn forget_previous() {
+    let Ok(live) = module() else { return };
+    for left in beside(&live, OLD).into_iter().chain(beside(&live, BAD)) {
+        let _ = fs::remove_file(left);
+    }
+}
+
+// Puts back the version before the update and names the one it took away. The loaded file stays where it is on disk
+// under another name, so this only counts from the next start on.
+#[cfg(windows)]
+pub fn take_back() -> Option<&'static str> {
+    restore(&module().ok()?).then(|| {
+        let _ = fs::write(refused_record(), VERSION);
+        VERSION
+    })
+}
+
+#[cfg(any(windows, test))]
+fn restore(live: &Path) -> bool {
+    let Some(previous) = beside(live, OLD).pop() else {
+        return false;
+    };
+    let mut bad = live.as_os_str().to_owned();
+    bad.push(BAD);
+    if fs::rename(live, &bad).is_err() {
+        return false;
+    }
+    fs::rename(&previous, live)
+        .inspect_err(|_| {
+            let _ = fs::rename(&bad, live);
+        })
+        .is_ok()
+}
+
+fn refused_record() -> PathBuf {
+    beside_module(REFUSED)
+}
+
+fn beside_module(mark: &str) -> PathBuf {
+    let mut path = module().unwrap_or_default().into_os_string();
+    path.push(mark);
+    path.into()
+}
+
+// What a new folder of Phoenix needs besides the library, so an update that never ran in the old one can still be
+// taken back there.
+#[cfg(windows)]
+pub fn carry_over(live: &Path, to: &Path) -> std::io::Result<()> {
+    for mark in [OLD, REFUSED] {
+        let Some(from) = beside(live, mark).pop() else { continue };
+        let name = from.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let kept = name.rsplit_once(mark).map_or("", |(_, rest)| rest);
+        fs::copy(&from, to.join(format!("version.dll{mark}{kept}")))?;
+    }
+    Ok(())
+}
+
+// Every library says its version, so one that was released under another is not installed again and again.
+// Exported, or the linker drops it.
+#[unsafe(no_mangle)]
+pub static OKCORD_VERSION_MARK: &str = concat!("okcord-version:", env!("CARGO_PKG_VERSION"), ";");
+
+fn says_version(library: &[u8], version: &str) -> bool {
+    let mark = format!("okcord-version:{version};");
+    library.windows(mark.len()).any(|part| part == mark.as_bytes())
+}
+
+// try-once.bat brings its own library along, a Phoenix that starts without it has no Okcord.
+fn is_installed() -> bool {
+    !cfg!(windows)
+        || module().is_ok_and(|live| {
+            live.file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("version.dll"))
+        })
+}
+
+fn is_refused(version: &str) -> bool {
+    fs::read_to_string(refused_record()).is_ok_and(|refused| refused.trim() == version)
+}
+
+fn parts(version: &str) -> Option<[u32; 3]> {
+    let mut parts = version.split('.').map(|part| part.parse().ok());
+    let version = [parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some(version)
+}
+
+fn is_newer(version: &str, than: &str) -> bool {
+    parts(version)
+        .zip(parts(than))
+        .is_some_and(|(version, than)| version > than)
+}
+
+fn download_in(release: &Value, version: &str) -> Option<Download> {
+    let asset = release["assets"]
+        .as_array()?
+        .iter()
+        .find(|asset| asset["name"] == ASSET)?;
+    Some(Download {
+        version: version.to_owned(),
+        url: asset["browser_download_url"].as_str()?.to_owned(),
+        size: asset["size"].as_u64()? as usize,
+        sha256: asset["digest"].as_str()?.strip_prefix("sha256:")?.to_owned(),
+    })
+}
+
+fn unpack(bytes: &[u8], download: &Download) -> Result<Vec<u8>, &'static str> {
+    let sum: String = Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+    if bytes.len() != download.size || !sum.eq_ignore_ascii_case(&download.sha256) {
+        return Err("The download does not match its checksum.");
+    }
+    miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(bytes, LIBRARY_LIMIT)
+        .ok()
+        .filter(|library| is_valid_binary(library) && says_version(library, &download.version))
+        .ok_or("The download is not a library of that version.")
 }
 
 // A loaded module can be renamed but not overwritten.
 fn replace(live: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut staged = live.as_os_str().to_owned();
     staged.push(".new");
-    fs::write(&staged, bytes)?;
+    // The renames can reach the disk before the bytes do, and a library cut short by a power loss keeps Phoenix from
+    // starting at all.
+    fs::File::create(&staged)
+        .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&staged);
+        })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -232,23 +397,38 @@ fn failure(result: Result<rest::Response, String>) -> State {
     })
 }
 
-fn outdated(commits: Commits, download: Option<(String, usize)>) -> State {
-    let text = match commits.len() {
-        1 => "There is 1 update available.".to_owned(),
-        count => format!("There are {count} updates available."),
+fn outdated(commits: Commits, download: Option<Download>) -> State {
+    let text = match (&download, commits.len()) {
+        (Some(download), _) => format!("Okcord {} is available.", download.version),
+        (None, 1) => "There is 1 update available.".to_owned(),
+        (None, count) => format!("There are {count} updates available."),
     };
     State::Outdated(text, commits, download)
 }
 
 fn finish(state: State) {
-    let outdated = matches!(state, State::Outdated(..));
+    let version = match &state {
+        State::Outdated(_, _, download) => Some(download.as_ref().map(|download| download.version.clone())),
+        _ => None,
+    };
+    if let State::Failed(why) = &state {
+        log(&format!("updater: {why}"));
+    }
     set(state);
-    if !outdated || !AUTO.load(Ordering::Relaxed) {
-        AUTO.store(false, Ordering::Relaxed);
-    } else if settings_model::get("autoUpdate") && !cfg!(feature = "dev") {
-        update();
-    } else {
-        AUTO.store(false, Ordering::Relaxed);
+    let (Some(version), true) = (version, AUTO.load(Ordering::Relaxed)) else {
+        return AUTO.store(false, Ordering::Relaxed);
+    };
+    if version.as_deref().is_some_and(is_refused) {
+        log("updater: the newest version was taken back after failed starts, it is not installed by itself");
+        return AUTO.store(false, Ordering::Relaxed);
+    }
+    if settings_model::get("autoUpdate") && is_installed() && !cfg!(feature = "dev") {
+        return update();
+    }
+    AUTO.store(false, Ordering::Relaxed);
+    let mut told = TOLD.lock().unwrap_or_else(|err| err.into_inner());
+    if told.as_ref() != Some(&version) {
+        *told = Some(version);
         notifications::show("A new version of Okcord is available!");
     }
 }
@@ -302,18 +482,18 @@ fn check() {
     if !HAS_RELEASES {
         return finish(State::Failed("This build has no releases to update from yet.".into()));
     }
-    if HASH.is_empty() {
-        return finish(State::Failed("This build has no commit hash.".into()));
-    }
-    let request = serde_json::json!({
-        "method": "GET",
-        "path": format!("https://api.github.com/repos/{REPO}/releases/latest"),
-        "headers": {
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "Okcord/2.0",
-        },
-    });
-    rest::public_get(request, |result| {
+    let get = |path: String| {
+        serde_json::json!({
+            "method": "GET",
+            "path": path,
+            "headers": {
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "Okcord/2.0",
+            },
+        })
+    };
+    let latest = get(format!("https://api.github.com/repos/{REPO}/releases/latest"));
+    rest::public_get(latest, move |result| {
         let release: Value = match result {
             Ok(response) if response.status == 200 => match serde_json::from_str(&response.text) {
                 Ok(val) => val,
@@ -324,61 +504,49 @@ fn check() {
             }
             other => return finish(failure(other)),
         };
-        let Some(tag) = release["tag_name"].as_str().filter(|s| !s.is_empty()) else {
-            return finish(State::Failed("GitHub release is missing a tag name.".into()));
+        let tag = release["tag_name"].as_str().unwrap_or_default();
+        let version = tag.strip_prefix('v').unwrap_or(tag);
+        if parts(version).is_none() {
+            return finish(State::Failed("The latest release has no version.".into()));
+        }
+        if !is_newer(version, VERSION) {
+            return finish(State::UpToDate);
+        }
+        let Some(download) = download_in(&release, version) else {
+            return finish(State::Failed(format!("The latest release has no {ASSET}.").into()));
         };
-        let download = release["assets"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|asset| asset["name"] == ASSET)
-            .and_then(|asset| {
-                Some((
-                    asset["browser_download_url"].as_str()?.to_owned(),
-                    asset["size"].as_u64()? as usize,
-                ))
-            });
-        let request = serde_json::json!({
-            "method": "GET",
-            "path": format!("https://api.github.com/repos/{REPO}/compare/{HASH}...{tag}"),
-            "headers": {
-                "Accept": "application/vnd.github+json",
-                "User-Agent": "Okcord/2.0",
-            },
-        });
-        rest::public_get(request, move |result| {
-            finish(match result {
-                Ok(response) if response.status == 200 => match serde_json::from_str::<Value>(&response.text) {
-                    Ok(json) => {
-                        let commits = json["commits"].as_array().into_iter().flatten().rev().map(|commit| {
-                            let message = commit["commit"]["message"].as_str().unwrap_or_default();
-                            let sha = commit["sha"].as_str().unwrap_or_default();
-                            let author = commit["author"]["login"]
-                                .as_str()
-                                .or(commit["commit"]["author"]["name"].as_str())
-                                .unwrap_or("Unknown");
-                            Commit {
-                                short: sha.get(..7).unwrap_or(sha).to_owned(),
-                                url: format!("https://github.com/{REPO}/commit/{sha}"),
-                                by: format!("by {author}"),
-                                message: message.lines().next().unwrap_or_default().to_owned(),
-                            }
-                        });
-                        let list: Vec<Commit> = commits.collect();
-                        match (json["ahead_by"].as_u64(), download) {
-                            (Some(0), _) => State::UpToDate,
-                            (None, _) => State::Failed("GitHub returned incomplete comparison data.".into()),
-                            (_, None) => State::Failed(format!("The latest release has no {ASSET}.").into()),
-                            (_, download) => outdated(list, download),
-                        }
-                    }
-                    Err(_) => State::Failed("GitHub returned unreadable comparison data.".into()),
-                },
-                Ok(response) if response.status == 404 => State::Failed("This build's commit is not on GitHub.".into()),
-                other => failure(other),
-            });
+        // The list of commits is only there to read, the update does without it.
+        let compare = get(format!("https://api.github.com/repos/{REPO}/compare/{HASH}...{tag}"));
+        rest::public_get(compare, move |result| {
+            let commits = result
+                .ok()
+                .filter(|response| response.status == 200)
+                .and_then(|response| serde_json::from_str::<Value>(&response.text).ok())
+                .map(|json| commits_in(&json))
+                .unwrap_or_default();
+            finish(outdated(commits, Some(download)));
         });
     });
+}
+
+fn commits_in(comparison: &Value) -> Commits {
+    let commits = comparison["commits"].as_array().into_iter().flatten().rev();
+    commits
+        .map(|commit| {
+            let message = commit["commit"]["message"].as_str().unwrap_or_default();
+            let sha = commit["sha"].as_str().unwrap_or_default();
+            let author = commit["author"]["login"]
+                .as_str()
+                .or(commit["commit"]["author"]["name"].as_str())
+                .unwrap_or("Unknown");
+            Commit {
+                short: sha.get(..7).unwrap_or(sha).to_owned(),
+                url: format!("https://github.com/{REPO}/commit/{sha}"),
+                by: format!("by {author}"),
+                message: message.lines().next().unwrap_or_default().to_owned(),
+            }
+        })
+        .collect()
 }
 
 fn is_valid_binary(bytes: &[u8]) -> bool {
@@ -394,41 +562,28 @@ fn is_valid_binary(bytes: &[u8]) -> bool {
     }
 }
 
-fn download_update(url: String, size: usize, redirects_left: u8) {
-    let request = serde_json::json!({
-        "method": "GET",
-        "path": url,
-        "headers": { "Accept": "application/octet-stream" },
-    });
-    rest::external(&request, move |result| match result {
-        Ok(response) if (300..400).contains(&response.status) => {
-            let loc = response
-                .headers
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case("location"))
-                .map(|(_, v)| v.clone());
-            match loc {
-                Some(next) if redirects_left > 0 && next.starts_with("https://") => {
-                    download_update(next, size, redirects_left - 1);
-                }
-                _ => set(State::Failed("Could not download the update (redirect).".into())),
-            }
-        }
-        Ok(response) if response.status == 200 && response.bytes.len() == size && is_valid_binary(&response.bytes) => {
-            std::thread::spawn(move || {
-                let installed = module().map_err(Cow::from).and_then(|live| {
-                    replace(&live, &response.bytes).map_err(|err| format!("Could not install the update: {err}").into())
-                });
-                set(match installed {
-                    Ok(()) => State::Updated,
-                    Err(err) => State::Failed(err),
-                });
+fn download_update(download: Download) {
+    rest::download_update(&download.url.clone(), move |result| {
+        let response = match result {
+            Ok(response) if response.status == 200 => response,
+            other => return finish(failure(other)),
+        };
+        let installed = unpack(&response.bytes, &download)
+            .map_err(Cow::from)
+            .and_then(|library| Ok((module().map_err(Cow::from)?, library)))
+            .and_then(|(live, library)| {
+                replace(&live, &library).map_err(|err| format!("Could not install the update: {err}").into())
             });
-        }
-        Ok(response) if response.status == 200 => {
-            set(State::Failed(format!("The download is not a valid {ASSET}.").into()))
-        }
-        other => set(failure(other)),
+        finish(match installed {
+            Ok(()) => {
+                log(&format!(
+                    "updater: installed {}, it runs from the next start on",
+                    download.version
+                ));
+                State::Updated
+            }
+            Err(err) => State::Failed(err),
+        });
     });
 }
 
@@ -440,17 +595,17 @@ fn update() {
     let download = download.clone();
     *state = State::Updating("Updating...");
     drop(state);
-    let Some((url, size)) = download else {
+    let Some(download) = download else {
         std::thread::spawn(rebuild);
         return;
     };
-    download_update(url, size, 4);
+    download_update(download);
 }
 
 fn rebuild() {
     let root = Path::new(SOURCE);
     let plugins = root.join("plugins");
-    let output = root.join("target").join("release").join(ASSET);
+    let output = root.join("target").join("release").join(LIBRARY);
     let live = match module() {
         Ok(live) => live,
         Err(err) => return set(State::Failed(err.into())),
@@ -459,7 +614,7 @@ fn rebuild() {
     let moved: Vec<(PathBuf, PathBuf)> = match fs::canonicalize(&live).ok() == fs::canonicalize(&output).ok() {
         true => [
             output.clone(),
-            root.join("target").join("release").join("deps").join(ASSET),
+            root.join("target").join("release").join("deps").join(LIBRARY),
         ]
         .into_iter()
         .filter_map(|path| Some((aside(&path).ok()?, path)))
@@ -520,32 +675,34 @@ fn rebuild() {
     });
 }
 
-pub fn start() {
-    if let Ok(live) = module() {
-        let prefix = format!("{}.old-", live.file_name().unwrap_or_default().to_string_lossy());
-        for entry in live
-            .parent()
-            .and_then(|dir| fs::read_dir(dir).ok())
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            if entry.file_name().to_string_lossy().starts_with(&prefix) {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
-    }
-    if cfg!(feature = "dev") && !settings_model::get("autoUpdate") {
+fn check_by_itself() {
+    // A check of the user's that is under way keeps its own answer.
+    if !may_check(&STATE.lock().unwrap_or_else(|err| err.into_inner())) {
         return;
     }
     AUTO.store(true, Ordering::Relaxed);
+    check();
+}
+
+pub fn start() {
+    // Elsewhere the start guard removes them.
+    #[cfg(not(windows))]
+    forget_previous();
     if cfg!(feature = "dev") {
-        return check();
+        if settings_model::get("autoUpdate") {
+            check_by_itself();
+        }
+        return;
     }
-    // Phoenix's HTTP client is not ready this early.
+    if !HAS_RELEASES {
+        return;
+    }
     std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_secs(60));
-        check();
+        std::thread::sleep(FIRST_CHECK);
+        loop {
+            check_by_itself();
+            std::thread::sleep(CHECK_EVERY);
+        }
     });
 }
 
@@ -623,6 +780,9 @@ pub fn render(g: &Gpui) -> Div {
         }
         State::Outdated(text, ..) => text,
         State::Updating(status) => status,
+        State::Updated if !is_installed() => {
+            "Successfully updated. Run try-once.bat again to use it, or install.bat to keep it."
+        }
         State::Updated => "Successfully updated. Restart now to apply the changes?",
         State::Failed(_) => "Could not complete the update check.",
     };
@@ -649,6 +809,7 @@ pub fn render(g: &Gpui) -> Div {
                 g.button_with(row, label, PRIMARY, SMALL, false, None, true, update),
             )
         }
+        State::Updated if !is_installed() => page,
         State::Updated => g.child(
             page,
             g.button_with(row, "Restart", PRIMARY, SMALL, false, None, false, relaunch::request),
@@ -689,6 +850,105 @@ mod tests {
     unsafe extern "system" {
         fn LoadLibraryW(name: *const u16) -> *mut c_void;
         fn FreeLibrary(module: *mut c_void) -> i32;
+    }
+
+    fn release(tag: &str) -> Value {
+        serde_json::json!({
+            "tag_name": tag,
+            "assets": [
+                { "name": "okcord-win-x64.zip", "size": 1, "digest": "sha256:00", "browser_download_url": "https://x/zip" },
+                { "name": ASSET, "size": 5, "digest": "sha256:ab", "browser_download_url": "https://x/library" },
+            ],
+        })
+    }
+
+    #[test]
+    fn only_a_higher_version_is_newer() {
+        assert!(is_newer("0.3.0", "0.2.9") && is_newer("0.2.10", "0.2.9") && is_newer("1.0.0", "0.9.9"));
+        for (version, than) in [
+            ("0.2.1", "0.2.1"),
+            ("0.2.0", "0.2.1"),
+            ("devbuild", "0.2.1"),
+            ("0.3", "0.2.1"),
+            ("0.3.0.1", "0.2.1"),
+        ] {
+            assert!(!is_newer(version, than), "{version}");
+        }
+        assert!(parts(VERSION).is_some());
+    }
+
+    #[test]
+    fn a_release_without_the_library_or_its_checksum_gives_no_download() {
+        let download = download_in(&release("v0.3.0"), "0.3.0").unwrap();
+        assert_eq!(
+            (download.url.as_str(), download.size, download.sha256.as_str()),
+            ("https://x/library", 5, "ab")
+        );
+        let mut without_sum = release("v0.3.0");
+        without_sum["assets"][1]["digest"] = Value::Null;
+        assert_eq!(download_in(&without_sum, "0.3.0"), None);
+        without_sum["assets"][1]["name"] = "other".into();
+        assert_eq!(download_in(&without_sum, "0.3.0"), None);
+    }
+
+    #[test]
+    fn a_download_is_only_unpacked_when_its_checksum_matches() {
+        let library: &[u8] = if cfg!(windows) {
+            b"MZ library okcord-version:9.9.9;"
+        } else {
+            b"\x7fELF library okcord-version:9.9.9;"
+        };
+        let packed = |bytes: &[u8]| {
+            let bytes = miniz_oxide::deflate::compress_to_vec_zlib(bytes, 6);
+            let sha256 = Sha256::digest(&bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            let size = bytes.len();
+            (
+                bytes,
+                Download {
+                    version: "9.9.9".into(),
+                    url: String::new(),
+                    size,
+                    sha256,
+                },
+            )
+        };
+        let (mut bytes, download) = packed(library);
+        if !cfg!(target_os = "macos") {
+            assert_eq!(unpack(&bytes, &download).as_deref(), Ok(library));
+        }
+        assert!(unpack(&bytes[..bytes.len() - 1], &download).is_err());
+        bytes[3] ^= 1;
+        assert!(unpack(&bytes, &download).is_err());
+        for other in [
+            &b"<html> okcord-version:9.9.9;"[..],
+            b"MZ okcord-version:9.9.8;",
+            b"\x7fELF okcord-version:9.9.8;",
+        ] {
+            let (bytes, download) = packed(other);
+            assert!(unpack(&bytes, &download).is_err());
+        }
+        assert!(says_version(OKCORD_VERSION_MARK.as_bytes(), VERSION));
+    }
+
+    #[test]
+    fn an_update_that_failed_is_taken_back_once() {
+        let dir = std::env::temp_dir().join(format!("okcord-take-back-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let live = dir.join("version.dll");
+        fs::write(&live, b"one").unwrap();
+        assert!(!restore(&live));
+        replace(&live, b"two").unwrap();
+        assert_eq!(fs::read(&live).unwrap(), b"two");
+        assert!(restore(&live));
+        assert_eq!(fs::read(&live).unwrap(), b"one");
+        assert_eq!(beside(&live, BAD).len(), 1);
+        assert!(!restore(&live));
+        assert_eq!(fs::read(&live).unwrap(), b"one");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(windows)]

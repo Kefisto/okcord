@@ -480,6 +480,7 @@ fn close_discord(app: &std::path::Path, exe: &std::path::Path) -> Result<bool, S
     })?;
     if closed {
         println!("okcord-inject: closed Discord");
+        let _ = std::fs::remove_file(app.join(format!("version.dll{STARTS}")));
     }
     Ok(closed)
 }
@@ -523,6 +524,24 @@ fn remove_if_present(path: &std::path::Path, what: &'static str) -> Result<(), S
     }
 }
 
+/// The mod keeps notes next to its library: the version before an update, one that was taken back, and starts that did
+/// not end well. None of them says anything about the files that are put there now.
+#[cfg(windows)]
+fn forget_updates(app: &std::path::Path) {
+    let entries = std::fs::read_dir(app).into_iter().flatten().flatten();
+    for entry in entries {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let note = name.strip_prefix("version.dll").unwrap_or_default();
+        if note.starts_with(".old-") || [".bad", ".new", ".refused", STARTS].contains(&note) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// The mod's list of starts that did not end well. Closing Discord from here looks like one.
+#[cfg(windows)]
+const STARTS: &str = ".starts";
+
 #[cfg(windows)]
 fn install(
     app: &std::path::Path,
@@ -544,6 +563,7 @@ fn install(
             let _ = std::fs::remove_file(&staged);
             SetupError::Write("version.dll", err)
         })?;
+    forget_updates(app);
     if val.allows_app_dir() {
         drop(patching);
         if let Some(brand) = brand {
@@ -572,6 +592,7 @@ fn uninstall(app: &std::path::Path) -> Result<Option<Uninstalled>, SetupError> {
     let mut patching = open_for_patching(&exe)?;
     branding::uninstall(app, &mut patching).map_err(|err| SetupError::Write("Okcord branding backup", err))?;
     remove_if_present(&app.join("version.dll"), "version.dll")?;
+    forget_updates(app);
     let outcome = if let Some(saved) = saved {
         match load_config::load_flags(&exe) {
             Some(now) if saved.was_patched_into(&now) => {
@@ -691,6 +712,7 @@ fn launch_and_inject() {
     }
     // A running Discord would take the start over and stay without the mod.
     let closed = close_discord(&app, &exe).unwrap_or_else(|err| fail(err));
+    let _ = std::fs::remove_file(dll.with_file_name(format!("okcord.dll{STARTS}")));
     let give_up = |message: String| -> ! {
         if closed {
             start_again(&exe);

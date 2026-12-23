@@ -58,6 +58,8 @@ pub(crate) fn origin(url: &str) -> Result<String> {
 pub(crate) enum Mode {
     External,
     Download,
+    // A whole library, also over a slow line.
+    Update,
     #[cfg(not(feature = "quickjs"))]
     Plugin,
 }
@@ -93,9 +95,10 @@ pub(crate) fn send(request: &Value, body: Option<(Vec<u8>, &'static str)>, mode:
     let (timeout, limit) = match mode {
         #[cfg(not(feature = "quickjs"))]
         Mode::Plugin => (Duration::from_millis(1500), 2 << 20),
+        Mode::Update => (Duration::from_secs(15 * 60), 64 << 20),
         _ => (Duration::from_secs(15), 10 << 20),
     };
-    let follow = matches!(mode, Mode::Download)
+    let follow = matches!(mode, Mode::Download | Mode::Update)
         && url.starts_with("https://")
         && method == "GET"
         && body.is_none()

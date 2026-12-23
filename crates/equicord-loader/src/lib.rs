@@ -9,6 +9,8 @@ mod plugins;
 mod proxy;
 mod sqlite;
 #[cfg(windows)]
+mod start_guard;
+#[cfg(windows)]
 mod taskbar_icon;
 mod utils;
 
@@ -16,8 +18,11 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::sync::Mutex;
+#[cfg(windows)]
+use std::sync::atomic::AtomicBool;
 #[cfg(unix)]
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::utils::image::Image;
@@ -667,6 +672,21 @@ fn is_crash_reporter() -> bool {
     std::env::var_os("DISCORD_DESKTOP_CRASH_REPORTER").is_some()
 }
 
+// Phoenix starts its own program for its crash screen, for checking a new version and for moving to it.
+#[cfg(windows)]
+fn is_helper(mut args: impl Iterator<Item = std::ffi::OsString>) -> bool {
+    args.any(|arg| {
+        let arg = arg.to_string_lossy();
+        arg.starts_with("--ui-crashed")
+            || arg == "--phoenix-swap-helper"
+            || (arg.starts_with("--") && arg.ends_with("-self-test"))
+    })
+}
+
+// Whether this process runs with the loader. The end of one that does not says nothing about it.
+#[cfg(windows)]
+static ATTACHED: AtomicBool = AtomicBool::new(false);
+
 #[cfg(windows)]
 #[unsafe(no_mangle)]
 pub extern "system" fn DllMain(_module: *mut std::ffi::c_void, reason: u32, _reserved: *mut std::ffi::c_void) -> i32 {
@@ -674,13 +694,21 @@ pub extern "system" fn DllMain(_module: *mut std::ffi::c_void, reason: u32, _res
     const DLL_PROCESS_ATTACH: u32 = 1;
     if reason == DLL_PROCESS_DETACH {
         api::datastore::flush();
+        if ATTACHED.load(Ordering::Relaxed) {
+            start_guard::ends_orderly();
+        }
     } else if reason == DLL_PROCESS_ATTACH {
         if is_crash_reporter() {
             std::thread::spawn(|| log(CRASH_REPORTER_IDLE));
+        } else if is_helper(std::env::args_os().skip(1)) {
+            std::thread::spawn(|| log("this process is not the client, the loader stays idle"));
         } else if first_loader_in_this_process() {
             components::settings::tabs::startup_timings::enable_capture();
             patches::relaunch::wait_for_previous();
-            attach();
+            if start_guard::begin() {
+                ATTACHED.store(true, Ordering::Relaxed);
+                attach();
+            }
         } else {
             std::thread::spawn(|| log("already loaded into this process, the second copy stays idle"));
         }
@@ -712,6 +740,20 @@ mod tests {
     fn only_the_first_loader_in_a_process_attaches() {
         assert!(super::first_loader_in_this_process());
         assert!(!super::first_loader_in_this_process());
+    }
+
+    #[test]
+    fn the_crash_screen_and_the_checks_of_phoenix_are_not_the_client() {
+        let helper = |args: &[&str]| super::is_helper(args.iter().map(std::ffi::OsString::from));
+        for arg in [
+            "--ui-crashed",
+            "--ui-crashed-store",
+            "--phoenix-swap-helper",
+            "--startup-self-test",
+        ] {
+            assert!(helper(&["--minimized", arg]), "{arg}");
+        }
+        assert!(!helper(&[]) && !helper(&["--minimized", "discord://-/channels/@me"]));
     }
 }
 

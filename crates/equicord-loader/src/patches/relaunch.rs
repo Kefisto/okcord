@@ -56,6 +56,8 @@ pub fn request() {
         });
         match result {
             Ok(mut child) => {
+                // Phoenix can cut its own end short, and this one is wanted.
+                crate::start_guard::ends_orderly();
                 // SAFETY: WM_QUIT is a thread message and carries no pointers.
                 if unsafe { PostThreadMessageW(ui_thread, WM_QUIT, 0, 0) } == 0 {
                     log(&format!("relaunch: {}", std::io::Error::last_os_error()));
