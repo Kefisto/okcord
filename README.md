@@ -34,7 +34,7 @@ Added to Equicord 2:
 
 ## Download
 
-**Windows x64:** get `okcord-win-x64.zip` from the [latest release](https://github.com/Kefisto/okcord/releases/latest), unpack it, close Discord (also in the tray) and run `try-once.bat`. It starts Phoenix once with the mod and changes no files. `install.bat` keeps it, `uninstall.bat` takes it out again.
+**Windows x64:** get `okcord-win-x64.zip` from the [latest release](https://github.com/Kefisto/okcord/releases/latest), unpack it and run `try-once.bat`. It closes a running Phoenix first, so a call ends. It starts Phoenix once with the mod and changes no files. `install.bat` keeps it, `uninstall.bat` takes it out again.
 
 You need Discord Phoenix, the mod does nothing for the old client. The files are not signed, so Windows may warn about an unknown publisher. After a Discord update the mod can be gone, run `install.bat` again then.
 
@@ -51,7 +51,7 @@ just setup
 just build
 ```
 
-Close Discord, also in the tray, then on Windows:
+On Windows, a running Phoenix is closed first:
 
 ```shell
 just launch     # starts Phoenix once with the mod, changes no Discord files
@@ -65,7 +65,7 @@ The log on Linux is `~/.local/share/okcord/okcord.log`. The updater inside the m
 
 ## По-русски
 
-Плагины Vencord для нового Discord на Rust (Phoenix). Скачать: [okcord-win-x64.zip](https://github.com/Kefisto/okcord/releases/latest), распаковать, закрыть Discord и запустить `try-once.bat`, а если всё нравится, `install.bat`. Убрать мод: `uninstall.bat`.
+Плагины Vencord для нового Discord на Rust (Phoenix). Скачать: [okcord-win-x64.zip](https://github.com/Kefisto/okcord/releases/latest), распаковать и запустить `try-once.bat`, а если всё нравится, `install.bat`. Открытый Discord скрипты закроют сами. Убрать мод: `uninstall.bat`.
 
 Форк Equicord 2, к командам Vencord, Equicord и Discord отношения не имеет. В живом Discord вместе работают 158 плагинов, около пятидесяти проверены руками, остальные только тестами, поэтому бери запасной аккаунт. Полностью готовы 113 плагинов из 168, остальное расписано в [docs/vencord-parity.md](docs/vencord-parity.md). Баги пиши сюда, а не в Equicord.
 

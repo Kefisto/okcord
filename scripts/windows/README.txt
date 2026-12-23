@@ -6,7 +6,7 @@ RU
 Моды нарушают правила Discord, аккаунт могут заблокировать. Бери запасной.
 
 1. Распакуй архив целиком в любую папку.
-2. Полностью закрой Discord, в трее тоже.
+2. Закрывать Discord не надо, скрипты сделают это сами. Звонок при этом оборвётся.
 3. try-once.bat   запустит Discord с модом один раз, файлы Discord не меняются. Начни с него.
    install.bat    поставит мод насовсем. Кладёт version.dll рядом с Discord.exe и меняет в нём один байт.
    uninstall.bat  уберёт мод и вернёт всё как было.
@@ -24,7 +24,7 @@ You need Discord Phoenix, the new Discord in Rust. It does nothing for the old c
 Client mods are against Discord's terms, an account can be disabled. Use a spare one.
 
 1. Unpack the whole archive into any folder.
-2. Close Discord, also in the tray.
+2. You need not close Discord, the scripts do. A call ends then.
 3. try-once.bat   starts Discord with the mod once and changes no Discord files. Begin with it.
    install.bat    installs the mod: version.dll next to Discord.exe, and one byte changed in it.
    uninstall.bat  removes the mod and restores the file.

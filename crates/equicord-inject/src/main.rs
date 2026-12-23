@@ -215,6 +215,9 @@ mod brand;
 #[cfg(windows)]
 mod branding;
 
+#[cfg(windows)]
+mod running;
+
 #[cfg(target_os = "linux")]
 mod desktop;
 
@@ -250,12 +253,19 @@ fn main() {
                 } else {
                     None
                 };
-                install(&app, &loader.with_file_name("okcord.dll"), brand.as_ref()).map(Some)
+                let loader = loader.with_file_name("okcord.dll");
+                if !loader.is_file() {
+                    return Err(SetupError::LoaderMissing(loader));
+                }
+                with_discord_closed(&app, || install(&app, &loader, brand.as_ref()).map(Some))
             }),
-            "installed. Start Discord as usual.",
+            "installed.",
         ),
         _ if brand.is_some() => fail("--name, --icon and --image only work with --install"),
-        Some("--uninstall") => report(app_dir().and_then(|app| uninstall(&app)), "uninstalled."),
+        Some("--uninstall") => report(
+            app_dir().and_then(|app| with_discord_closed(&app, || uninstall(&app))),
+            "uninstalled.",
+        ),
         _ => launch_and_inject(),
     }
 }
@@ -277,6 +287,7 @@ enum SetupError {
     LoaderMissing(std::path::PathBuf),
     Packaging(packaging::PackagingError),
     LoadFlagsNotFound(std::path::PathBuf),
+    NotClosed(running::NotClosed),
     ExeNotWritable(std::path::PathBuf, std::io::Error),
     ExeWrite(std::path::PathBuf, std::io::Error),
     Write(&'static str, std::io::Error),
@@ -299,6 +310,7 @@ impl std::fmt::Display for SetupError {
             SetupError::LoadFlagsNotFound(exe) => {
                 write!(f, "could not locate DependentLoadFlags in {}", exe.display())
             }
+            SetupError::NotClosed(err) => write!(f, "{err}. Close it yourself, also in the tray. Nothing was changed"),
             SetupError::ExeNotWritable(exe, err) => write!(
                 f,
                 "could not open {} for writing ({err}). Close Discord Phoenix if it is running. Nothing was changed",
@@ -363,36 +375,47 @@ impl std::fmt::Display for Uninstalled {
     }
 }
 
+/// The Phoenix that runs, or without one the first there is.
 #[cfg(windows)]
 fn app_dir() -> Result<std::path::PathBuf, SetupError> {
     let local = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(SetupError::NoLocalAppData)?);
     let standalone = local.join("DiscordPhoenix").join("app");
-    if standalone.is_dir() {
-        return Ok(standalone);
-    }
-    let launcher = ["Discord", "DiscordPTB", "DiscordCanary", "DiscordDevelopment"]
-        .iter()
-        .find_map(|name| {
-            std::fs::read_dir(local.join(name))
-                .ok()?
-                .flatten()
-                .filter_map(|entry| {
-                    let name = entry.file_name().into_string().ok()?;
-                    let version = name
-                        .strip_prefix("phoenix-")?
-                        .split('.')
-                        .map(str::parse::<u32>)
-                        .collect::<Result<Vec<_>, _>>()
-                        .ok()?;
-                    let dir = entry.path();
-                    packaging::runtime_executable(&dir)
-                        .is_ok_and(|exe| exe.is_file())
-                        .then_some((version, dir))
-                })
-                .max_by(|a, b| a.0.cmp(&b.0))
-                .map(|(_, dir)| dir)
-        });
-    Ok(launcher.unwrap_or(standalone))
+    let mut found: Vec<_> = Some(standalone.clone())
+        .into_iter()
+        .filter(|dir| dir.is_dir())
+        .collect();
+    found.extend(
+        ["Discord", "DiscordPTB", "DiscordCanary", "DiscordDevelopment"]
+            .iter()
+            .filter_map(|name| newest_version(&local.join(name))),
+    );
+    let running = (found.len() > 1)
+        .then(|| found.iter().position(|dir| running::runs(dir)))
+        .flatten();
+    Ok(found.into_iter().nth(running.unwrap_or(0)).unwrap_or(standalone))
+}
+
+/// The newest Phoenix that Discord's launcher keeps in `launcher`.
+#[cfg(windows)]
+fn newest_version(launcher: &std::path::Path) -> Option<std::path::PathBuf> {
+    std::fs::read_dir(launcher)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let version = name
+                .strip_prefix("phoenix-")?
+                .split('.')
+                .map(str::parse::<u32>)
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?;
+            let dir = entry.path();
+            packaging::runtime_executable(&dir)
+                .is_ok_and(|exe| exe.is_file())
+                .then_some((version, dir))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, dir)| dir)
 }
 
 #[cfg(windows)]
@@ -425,6 +448,57 @@ fn open_for_patching(exe: &std::path::Path) -> Result<std::fs::File, SetupError>
         .write(true)
         .open(exe)
         .map_err(|err| SetupError::ExeNotWritable(exe.to_owned(), err))
+}
+
+/// Closes Discord when it runs, and starts it again after `change`, also when that failed.
+#[cfg(windows)]
+fn with_discord_closed<T>(
+    app: &std::path::Path,
+    change: impl FnOnce() -> Result<T, SetupError>,
+) -> Result<T, SetupError> {
+    let exe = phoenix_exe(app)?;
+    if !close_discord(app, &exe)? {
+        let outcome = change();
+        if outcome.is_ok() {
+            println!("okcord-inject: start Discord as usual");
+        }
+        return outcome;
+    }
+    wait_until_writable(&exe);
+    let outcome = change();
+    start_again(&exe);
+    outcome
+}
+
+#[cfg(windows)]
+fn close_discord(app: &std::path::Path, exe: &std::path::Path) -> Result<bool, SetupError> {
+    let closed = running::close(app).map_err(|err| {
+        if err.partly {
+            start_again(exe);
+        }
+        SetupError::NotClosed(err)
+    })?;
+    if closed {
+        println!("okcord-inject: closed Discord");
+    }
+    Ok(closed)
+}
+
+#[cfg(windows)]
+fn start_again(exe: &std::path::Path) {
+    match running::start(exe) {
+        Ok(()) => println!("okcord-inject: starting Discord again"),
+        Err(err) => println!("okcord-inject: could not start Discord again ({err}), start it as usual"),
+    }
+}
+
+/// Windows and virus scanners can hold the file of a program for a moment after it ended.
+#[cfg(windows)]
+fn wait_until_writable(exe: &std::path::Path) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while open_for_patching(exe).is_err() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 #[cfg(windows)]
@@ -612,6 +686,17 @@ fn launch_and_inject() {
 
     let app = app_dir().unwrap_or_else(|err| fail(err));
     let exe = phoenix_exe(&app).unwrap_or_else(|err| fail(err));
+    if app.join("version.dll").is_file() {
+        fail("Okcord is installed already. install.bat updates it, uninstall.bat removes it. Nothing was changed");
+    }
+    // A running Discord would take the start over and stay without the mod.
+    let closed = close_discord(&app, &exe).unwrap_or_else(|err| fail(err));
+    let give_up = |message: String| -> ! {
+        if closed {
+            start_again(&exe);
+        }
+        fail(message)
+    };
 
     let exe_w = wide(exe.as_os_str());
     let mut cmd_w = wide(&OsString::from(format!("\"{}\"", exe.display())));
@@ -644,9 +729,8 @@ fn launch_and_inject() {
         )
     };
     if started == 0 {
-        fail(format_args!("could not launch Discord: error {}", unsafe {
-            GetLastError()
-        }));
+        let error = unsafe { GetLastError() };
+        give_up(format!("could not launch Discord: error {error}"));
     }
     // SAFETY: CreateProcessW succeeded, so both handles are open and owned by nothing else.
     let (process, thread) = unsafe {
@@ -690,7 +774,7 @@ fn launch_and_inject() {
         unsafe { TerminateProcess(process.as_raw_handle(), 1) };
         drop(thread);
         drop(process);
-        fail(format_args!("injection failed: error {error}"));
+        give_up(format!("injection failed: error {error}"));
     }
 
     // SAFETY: resuming the thread runs the queued LoadLibraryW during init.
@@ -698,9 +782,6 @@ fn launch_and_inject() {
     drop(thread);
     drop(process);
     println!("okcord-inject: loaded into Discord Phoenix (pid {})", info.process_id);
-    if app.join("version.dll").is_file() {
-        println!("okcord-inject: version.dll is installed there, so that copy attached first and this one stays idle");
-    }
 }
 
 #[cfg(all(test, windows))]
