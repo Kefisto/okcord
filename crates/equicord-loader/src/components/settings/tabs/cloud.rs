@@ -1292,17 +1292,17 @@ pub fn render(g: &Gpui) -> Div {
         g.stack(16.0),
         heading(
             "Cloud Integration",
-            "Equicord's cloud integration allows you to sync your settings across multiple devices and Discord installations. Your data is securely stored and can be easily restored at any time.",
+            "Cloud integration allows you to sync your settings across multiple devices and Discord installations. Your data is securely stored and can be easily restored at any time.",
         ),
     );
     let about = g.rich_text(
         &[
-            ("We use our own", None),
+            ("The default is Equicord's", None),
             ("Equicloud backend", Some("Equicloud backend")),
-            ("with enhanced features. View our", None),
+            ("with enhanced features. View its", None),
             ("privacy policy", Some("privacy policy")),
             (
-                "to see what we store and how we use your data. Equicloud is BSD 3.0 licensed, so you can self-host if preferred.",
+                "to see what it stores and how it uses your data. Equicloud is BSD 3.0 licensed, so you can self-host if preferred.",
                 None,
             ),
         ],
@@ -1338,7 +1338,11 @@ pub fn render(g: &Gpui) -> Div {
         );
         page = g.child(
             page,
-            g.notice("icons/CircleInformation.svg", BLUE, g.text(&text, 14.0, 0.0, MUTED)),
+            g.notice(
+                "icons/CircleInformation.svg",
+                BLUE,
+                g.rich_text(&[(&text, None)], 14.0, BLUE, link),
+            ),
         );
         let row = g.style(g.flex(g.div()), |style| style.px::<2>(style.layout.gap, 8.0));
         let row = g.button_with(row, "Allow Access", PRIMARY, MEDIUM, false, None, busy, allow);

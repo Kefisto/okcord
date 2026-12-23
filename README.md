@@ -20,7 +20,7 @@ Phoenix has no Electron and no JavaScript, so Vencord does not run on it. This i
 
 [docs/vencord-parity.md](docs/vencord-parity.md) lists every plugin and what is missing. "Full" is judged by reading the original and by offline tests.
 
-Windows x64 comes first. Some hooks also work on Linux x64, macOS is untested.
+Windows x64 comes first. Linux x64 is experimental: it starts and draws, but plugins that change a message before it is sent do nothing there yet, since Phoenix sends it through code the loader does not hook. macOS is untested.
 
 Added to Equicord 2:
 
