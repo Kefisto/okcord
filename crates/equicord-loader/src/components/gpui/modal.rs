@@ -4149,7 +4149,12 @@ impl Gpui {
         placeholder: &'static str,
         edited: fn(&'static str, &str),
     ) -> Option<Div> {
-        self.field_input(parent, id, value, placeholder, edited, InputKind::Area)
+        let area = self.field_input(parent, id, value, placeholder, edited, InputKind::Area)?;
+        // Its own width is a little more than a modal has, so it has to be able to shrink.
+        Some(self.style(area, |style| {
+            style.flex_shrink(1.0);
+            style.px::<1>(style.layout.min_size, 0.0);
+        }))
     }
 
     fn field_input(
