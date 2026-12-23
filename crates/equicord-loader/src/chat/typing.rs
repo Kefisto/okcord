@@ -32,11 +32,36 @@ const BOLD: f32 = 600.0;
 static TRAMPOLINES: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 static TYPERS: Mutex<Option<HashMap<u64, Line>>> = Mutex::new(None);
 
-/// One piece of Phoenix's text.
+/// One piece of Phoenix's text, a `String` and whether it is bold.
 #[repr(C)]
 struct Part {
-    text: SharedString,
+    capacity: usize,
+    text: *const u8,
+    len: usize,
     bold: u8,
+}
+
+impl Part {
+    /// A part that borrows `text`, for a builder that only reads it.
+    fn of(text: &str, bold: bool) -> Part {
+        Part {
+            capacity: text.len(),
+            text: text.as_ptr(),
+            len: text.len(),
+            bold: bold.into(),
+        }
+    }
+
+    /// # Safety
+    ///
+    /// The part is one of Phoenix's that lives for `'a`.
+    unsafe fn text<'a>(&self) -> Option<&'a str> {
+        if self.text.is_null() || self.len > MOST_TEXT {
+            return None;
+        }
+        // SAFETY: the caller's promise.
+        std::str::from_utf8(unsafe { std::slice::from_raw_parts(self.text, self.len) }).ok()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -145,23 +170,12 @@ unsafe fn line(original: Text, parts: *const Part, count: usize, theme: usize, f
     let slice = unsafe { std::slice::from_raw_parts(parts, count) };
     let texts = slice
         .iter()
-        .map(|part| {
-            // SAFETY: the parts are live for this call, and so is their text.
-            let text = unsafe { SharedString::bytes_at(std::ptr::from_ref(&part.text).cast(), MOST_TEXT) }.ok()?;
-            Some((std::str::from_utf8(text).ok()?, part.bold == 1))
-        })
+        // SAFETY: the parts are live for this call, and so is their text.
+        .map(|part| Some((unsafe { part.text() }?, part.bold == 1)))
         .collect::<Option<Vec<_>>>()?;
     let pieces = line.pieces(&texts)?;
-    let own_text = |text: &str, bold: bool| {
-        let part = Part {
-            text: SharedString::owned(text),
-            bold: bold.into(),
-        };
-        let node = original(&part, 1, theme, flag);
-        // SAFETY: Phoenix cloned the text into its element, and nothing else owns ours.
-        unsafe { SharedString::release_copy(std::ptr::from_ref(&part.text).cast::<[usize; 3]>().read()) };
-        node
-    };
+    // Phoenix copies the text into its element.
+    let own_text = |text: &str, bold: bool| original(&Part::of(text, bold), 1, theme, flag);
     // SAFETY: every element is owned by this call until the line takes it over, and a part is only borrowed.
     unsafe {
         let scale = native.scale();
