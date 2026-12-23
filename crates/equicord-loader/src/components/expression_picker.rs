@@ -467,29 +467,36 @@ fn locate(image: &Image) -> Result<Routes, String> {
             }),
         "compact expression panel append unavailable",
     )?;
+    // Collecting the tabs moves the iterator for the inline part and again for the spilled part.
+    // Its size is what the tab closure captures, which changes between builds.
+    let moves_iterator_twice = |entry| {
+        let body = code(image, entry).unwrap_or_default();
+        let moved: Vec<_> = body
+            .windows(4)
+            .filter_map(|ops| {
+                let [setup @ .., copy] = ops else { return None };
+                let sets = |register| setup.iter().find(|ins| ins.op0_register() == register);
+                let words = sets(Register::ECX)?;
+                (words.code() == Code::Mov_r32_imm32
+                    && sets(Register::RDI).is_some()
+                    && sets(Register::RSI).is_some()
+                    && copy.mnemonic() == Mnemonic::Movsq
+                    && copy.has_rep_prefix())
+                .then(|| words.immediate32())
+            })
+            .collect();
+        matches!(moved[..], [inline, heap] if inline == heap)
+    };
     let collectors: std::collections::BTreeSet<_> = calls_from(compact_nav)
         .into_iter()
         .flat_map(|entry| std::iter::once(entry).chain(calls_from(entry)))
-        .filter(|&entry| {
-            code(image, entry).is_ok_and(|body| {
-                body.windows(4).any(|ops| {
-                    let [count, .., copy] = ops else { return false };
-                    count.code() == Code::Mov_r32_imm32
-                        && count.op0_register() == Register::ECX
-                        && count.immediate32() == 12
-                        && [Register::RDI, Register::RSI]
-                            .iter()
-                            .all(|&register| ops[1..3].iter().any(|ins| ins.op0_register() == register))
-                        && copy.mnemonic() == Mnemonic::Movsq
-                        && copy.has_rep_prefix()
-                })
-            })
-        })
+        .filter(|&entry| moves_iterator_twice(entry))
         .collect();
-    if collectors.is_empty() {
-        return Err("compact expression tab list collector unavailable".into());
-    }
-    let compact_click = locate_stock_click(image, collectors.into_iter().flat_map(calls_from).flat_map(calls_from))?;
+    let collector = one(
+        collectors.into_iter(),
+        "compact expression tab list collector unavailable",
+    )?;
+    let compact_click = locate_stock_click(image, calls_from(collector).into_iter().flat_map(calls_from))?;
     arguments::forwards(image, compact_panel.1, 3).map_err(|err| err.describe("compact panel"))?;
     let root = one(
         image.call_refs(root_fn).into_iter().map(|site| (site, root_fn)),
