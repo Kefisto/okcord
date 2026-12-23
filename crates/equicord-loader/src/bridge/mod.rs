@@ -33,7 +33,8 @@ include!(concat!(env!("OUT_DIR"), "/builtin.rs"));
 // One-time multi-megabyte session bootstrap payloads (READY / READY_SUPPLEMENTAL) need more
 // headroom for JSON parse/stringify across plugins than hot-path message events.
 const BEFORE_LIMIT: Duration = Duration::from_millis(100);
-const READY_BEFORE_LIMIT: Duration = Duration::from_secs(5);
+// The first start of a version has no cache, so the JS thread can be busy for many seconds before it gets to the session.
+const READY_BEFORE_LIMIT: Duration = Duration::from_secs(20);
 const LOADING_LIMIT: Duration = Duration::from_secs(15);
 
 pub(crate) fn b64_decode(s: &str) -> Vec<u8> {
@@ -480,6 +481,8 @@ fn ask(event: &str, data: &str) -> Verdict {
                 "gateway: plugins took too long on {event}, gateway data goes through unchanged until the JS thread answers"
             ));
             send_priority(Task::Alive);
+        } else if limit > BEFORE_LIMIT {
+            log(&format!("gateway: plugins never got to {event}"));
         }
         Verdict::Pass
     })
