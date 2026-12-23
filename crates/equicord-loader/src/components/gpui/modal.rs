@@ -2324,16 +2324,20 @@ fn text_input_size(image: &Image, input_child: usize) -> Result<usize, String> {
 const TEXT_AREA_NAMES: [&[u8]; 3] = [b"sticker-description", b"onboarding-bio", b"premium-gift-message"];
 
 fn prepare_text_area(image: &Image, inputs: &Inputs) -> Result<[usize; 2], String> {
-    let calls = |function: usize| {
-        let (start, end) = image
-            .function_bounds(function)
-            .ok_or("text area call outside a function")?;
-        direct_calls(image, start, end - start, true)
+    // What a child function calls and moves.
+    let shape = |function: usize| {
+        let (start, end) = image.function_bounds(function)?;
+        let moves: Vec<Op> = ops::code(image, start, end)
+            .into_iter()
+            .map(|insn| insn.op)
+            .filter(|op| matches!(op, Op::Load { .. } | Op::Store { .. } | Op::Immediate { .. }))
+            .collect();
+        Some((direct_calls(image, start, end - start, true).ok()?, moves))
     };
     // The Div child of a TextArea differs from the one of a TextInput only in the element it makes. Discord's form
     // containers are larger than a Div, keep their children elsewhere and have child functions with another push.
-    let input_child = calls(inputs.input_child)?;
-    let [_, push @ ..] = input_child.as_slice() else {
+    let (input_calls, div_moves) = shape(inputs.input_child).ok_or("TextInput Div child unreadable")?;
+    let [_, push @ ..] = input_calls.as_slice() else {
         return Err("TextInput Div child calls missing".to_owned());
     };
     let mut into_any: Vec<usize> = hosted_type(image, "text_area::TextArea")?
@@ -2350,11 +2354,16 @@ fn prepare_text_area(image: &Image, inputs: &Inputs) -> Result<[usize; 2], Strin
         .collect();
     children.sort_unstable();
     children.dedup();
-    let area_child = choose(children, Survivors::One, |child| match calls(child)?.as_slice() {
-        [first, rest @ ..] if into_any.contains(first) && rest == push => Ok(child),
-        _ => Err(format!("{child:#x} is not a Div child")),
-    })
-    .named("TextArea Div child")?;
+    // macOS has it more than once. The copies do the same, so any of them will do.
+    let area_child = children
+        .into_iter()
+        .find(|&child| {
+            shape(child).is_some_and(|(calls, moves)| {
+                matches!(calls.as_slice(), [first, rest @ ..] if into_any.contains(first) && rest == push)
+                    && moves == div_moves
+            })
+        })
+        .ok_or("TextArea Div child missing")?;
     let area_size = text_input_size(image, area_child)?;
     if area_size > size_of::<InputBuffer>() {
         return Err("TextArea layout changed".to_owned());
