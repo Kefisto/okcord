@@ -2,6 +2,7 @@ import { RestAPI } from "@api/RestAPI";
 import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, MessageStore, UserStore } from "@api/Stores";
 import { EquicordDevs } from "@utils/constants";
+import { realPremiumType } from "@utils/discord";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -175,7 +176,7 @@ definePlugin({
 
         const separator = settings.store.useSpace ? " " : "\n";
         const newContent = last.content + separator + message.content;
-        const maxLength = UserStore.getCurrentUser()?.premium_type === 2 ? 4000 : 2000;
+        const maxLength = realPremiumType(UserStore.getCurrentUser()) === 2 ? 4000 : 2000;
         if (newContent.length > maxLength) return;
 
         const prevContent = last.content;

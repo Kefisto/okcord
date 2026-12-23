@@ -3,7 +3,7 @@ import { definePluginSettings } from "@api/Settings";
 import { ChannelStore, PermissionStore, SelectedChannelStore, UserStore } from "@api/Stores";
 import { copyToClipboard } from "@utils/clipboard";
 import { EquicordDevs, PermissionsBits } from "@utils/constants";
-import { insertTextIntoChatInputBox } from "@utils/discord";
+import { insertTextIntoChatInputBox, realPremiumType } from "@utils/discord";
 import { showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -97,7 +97,7 @@ function getSplitMode(): SplitMode {
 }
 
 function getMessageLimit(): number {
-    const type = premiumType || Number(UserStore.getCurrentUser()?.premium_type ?? 0);
+    const type = premiumType || realPremiumType(UserStore.getCurrentUser());
     return type === 2 ? NITRO_MESSAGE_LIMIT : MESSAGE_LIMIT;
 }
 
@@ -157,7 +157,7 @@ definePlugin({
         running = true;
         channelSlowmodes.clear();
         const me = UserStore.getCurrentUser();
-        if (typeof me?.premium_type === "number") premiumType = me.premium_type;
+        if (typeof me?.premium_type === "number") premiumType = realPremiumType(me);
     },
 
     stop() {
@@ -171,7 +171,7 @@ definePlugin({
     gateway: {
         READY(data: { user?: { premium_type?: number }; guilds?: { channels?: unknown[]; threads?: unknown[] }[] }) {
             if (typeof data?.user?.premium_type === "number") {
-                premiumType = data.user.premium_type;
+                premiumType = realPremiumType(data.user);
             }
             if (Array.isArray(data?.guilds)) {
                 for (const g of data.guilds) {
@@ -182,7 +182,7 @@ definePlugin({
         },
         USER_UPDATE(data: { premium_type?: number }) {
             if (typeof data?.premium_type === "number") {
-                premiumType = data.premium_type;
+                premiumType = realPremiumType(data);
             }
         },
         GUILD_CREATE(data: { channels?: unknown[]; threads?: unknown[] }) {

@@ -2,6 +2,7 @@ import { addChatBarButton, removeChatBarButton } from "@api/ChatButtons";
 import { definePluginSettings } from "@api/Settings";
 import { DraftStore, DraftType, SelectedChannelStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { realPremiumType } from "@utils/discord";
 import { hideLimitBanner } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
@@ -23,7 +24,7 @@ function syncCounter(channelId = SelectedChannelStore.getChannelId()) {
         removeChatBarButton(BUTTON_ID);
         return;
     }
-    const charMax = UserStore.getCurrentUser()?.premium_type === 2 ? 4000 : 2000;
+    const charMax = realPremiumType(UserStore.getCurrentUser()) === 2 ? 4000 : 2000;
     const percentage = text.length / charMax * 100;
     const color = !settings.store.colorEffects || percentage < 50 ? "muted" : percentage < 75 ? "warn" : percentage < 90 ? "#f57731" : "danger";
     addChatBarButton(BUTTON_ID, {

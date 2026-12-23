@@ -567,7 +567,10 @@ definePlugin({
                 changed = true;
             }
             didSpoofPremium = Boolean(spoofsPremium() && data?.user && incoming !== NITRO);
-            if (didSpoofPremium) data.user.premium_type = NITRO;
+            if (didSpoofPremium) {
+                data.user.real_premium_type = incoming;
+                data.user.premium_type = NITRO;
+            }
             if (changed || didSpoofPremium) return data;
         },
         GUILD_CREATE(guild: Record<string, any>) {
@@ -602,6 +605,7 @@ definePlugin({
                 realPremiumType = data.premium_type;
                 capturedRealPremium = true;
                 if (spoofsPremium() && data.premium_type !== NITRO) {
+                    data.real_premium_type = data.premium_type;
                     data.premium_type = NITRO;
                     didSpoofPremium = true;
                     return data;

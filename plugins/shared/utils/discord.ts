@@ -111,3 +111,8 @@ export async function openOAuth2Modal({ clientId, redirectUri, scopes }: OAuth2O
         if (!modal.native) reject(new Error("Could not open the authorize modal."));
     });
 }
+
+/** The Nitro tier of the account, also while FakeNitro makes the client take it for Nitro. */
+export function realPremiumType(user: any): number {
+    return Number(user?.real_premium_type ?? user?.premium_type ?? 0);
+}
