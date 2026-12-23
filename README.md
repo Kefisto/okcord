@@ -13,8 +13,8 @@ Phoenix has no Electron and no JavaScript, so Vencord does not run on it. This i
 
 | Of Vencord's 168 plugins | Count |
 | --- | --- |
-| Full | 104 |
-| Partial, a detail is missing | 51 |
+| Full | 103 |
+| Partial, a detail is missing | 52 |
 | Not possible in Phoenix | 5 |
 | Only for the website, Vesktop or plugin developers | 8 |
 
@@ -65,7 +65,7 @@ The log on Linux is `~/.local/share/okcord/okcord.log`. The updater inside the m
 
 Плагины Vencord для нового Discord на Rust (Phoenix). Скачать: [okcord-win-x64.zip](https://github.com/Kefisto/okcord/releases/latest), распаковать, закрыть Discord и запустить `try-once.bat`, а если всё нравится, `install.bat`. Убрать мод: `uninstall.bat`.
 
-Форк Equicord 2, к командам Vencord, Equicord и Discord отношения не имеет. В живом Discord запускается, но большинство плагинов проверено только без него, поэтому бери запасной аккаунт. Полностью готовы 104 плагина из 168, остальное расписано в [docs/vencord-parity.md](docs/vencord-parity.md). Баги пиши сюда, а не в Equicord.
+Форк Equicord 2, к командам Vencord, Equicord и Discord отношения не имеет. В живом Discord запускается, но большинство плагинов проверено только без него, поэтому бери запасной аккаунт. Полностью готовы 103 плагина из 168, остальное расписано в [docs/vencord-parity.md](docs/vencord-parity.md). Баги пиши сюда, а не в Equicord.
 
 ## Disclaimer
 

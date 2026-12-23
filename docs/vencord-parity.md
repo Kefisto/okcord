@@ -1,12 +1,12 @@
 # Vencord plugins in Okcord
 
 State of all 168 plugins of Vencord 6955774 on Discord Phoenix, 2026-12-23, Windows x64. Checked with engine tests on mocked data and by
-installing every hook into a mapped copy of the real Discord.exe (stable 2.0.101989). **The mod starts in a live Discord, the single plugins were not checked there yet.**
+installing every hook into a mapped copy of the real Discord.exe (stable 2.0.101989). **158 of the plugins ran together in a live Discord on Windows, but only a few were tried one by one there, so "Full" can still be wrong.**
 
 | State | Count | |
 | --- | --- | --- |
-| Full | 104 | Everything the original does that means something in Phoenix |
-| Partial | 51 | The main purpose works, the listed part is missing |
+| Full | 103 | Everything the original does that means something in Phoenix |
+| Partial | 52 | The main purpose works, the listed part is missing |
 | Not possible | 5 | Phoenix has no browser console, JavaScript debugger or React, and a crash ends its process |
 | Not applicable | 8 | Only for the website, Vesktop or plugin developers |
 
@@ -63,12 +63,13 @@ installing every hook into a mapped copy of the real Discord.exe (stable 2.0.101
 | USRBG | Voice tile background: no hook for the tile, setting removed |
 | ValidUser | No name from the profile for users the user request fails for |
 | ViewIcons | Clicking a banner in a profile: no hook. Phoenix opens avatars itself |
+| VoiceChatDoubleClick | Broken: a click leaves the call at "Waiting for Voice Server" and a double click does not join. Phoenix shows the call before it asks, so the click itself has to be held. Leave it off |
 | VoiceMessages | No noise suppression or echo switch, no reply, records from the default microphone only |
 | WhoReacted | A click on an avatar reacts like the button, `clickableAvatars` is hidden. No tooltip or "+N" popout |
 
 ## Full
 
-AccountPanelServerProfile, AlwaysExpandRoles, AlwaysTrust, AnonymiseFileNames, BetterGifAltText, BetterGifPicker, BetterYouTubeEmbeds, BiggerStreamPreview, CharacterCounter, ClearURLs, ClientTheme, ColorSighted, CopyEmojiMarkdown, CopyFileContents, CopyUserURLs, CustomCommands, CustomIdle, Dearrow, Decor, DirectFileDownload, DisableCallIdle, DontRoundMyTimestamps, FakeNitro, FavoriteEmojiFirst, FixCodeblockGap, FixImagesQuality, FixSpotifyEmbeds, ForceOwnerCrown, FriendInvites, GameActivityToggle, GifPaste, GreetStickerPicker, HideMedia, iLoveSpam, ImageFilename, ImageLink, ImageZoom, IrcColors, JumpToTop, KeepCurrentChannel, LoadingQuotes, MemberCount, MessageClickActions, MessageLatency, MessageLogger, MoreQuickReactions, MusicRichPresence, MutedServersActivityBadge, MutualGroupDMs, NewGuildSettings, NoBlockedMessages, NoF1, NoMaskedUrlPaste, NoMiddleClickPaste, NoMosaic, NoOnboardingDelay, NoPendingCount, NoProfileThemes, NoReplyMention, NoServerEmojis, NoSystemBadge, NotificationVolume, NoTypingAnimation, NoUnblockToJump, oneko, OnePingPerDM, OpenInApp, OverrideForumDefaults, PauseInvitesForever, PermissionsViewer, petpet, PlainFolderIcon, QuickMention, ReadAllNotificationsButton, RelationshipNotifier, ReplaceGoogleSearch, ReplyTimestamp, ReverseImageSearch, ReviewDB, SecretRingToneEnabler, SendTimestamps, ServerListIndicators, ShowAllMessageButtons, ShowTimeoutDuration, SilentMessageToggle, SilentTyping, SpotifyControls, StartupTimings, StreamerModeOnStream, TextReplace, Translate, TypingTweaks, Unindent, UnlockedAvatarZoom, UnsuppressEmbeds, UserVoiceShow, ValidReply, VcNarrator, VencordToolbox, ViewRaw, VoiceChatDoubleClick, VoiceDownload, VolumeBooster, XSOverlay
+AccountPanelServerProfile, AlwaysExpandRoles, AlwaysTrust, AnonymiseFileNames, BetterGifAltText, BetterGifPicker, BetterYouTubeEmbeds, BiggerStreamPreview, CharacterCounter, ClearURLs, ClientTheme, ColorSighted, CopyEmojiMarkdown, CopyFileContents, CopyUserURLs, CustomCommands, CustomIdle, Dearrow, Decor, DirectFileDownload, DisableCallIdle, DontRoundMyTimestamps, FakeNitro, FavoriteEmojiFirst, FixCodeblockGap, FixImagesQuality, FixSpotifyEmbeds, ForceOwnerCrown, FriendInvites, GameActivityToggle, GifPaste, GreetStickerPicker, HideMedia, iLoveSpam, ImageFilename, ImageLink, ImageZoom, IrcColors, JumpToTop, KeepCurrentChannel, LoadingQuotes, MemberCount, MessageClickActions, MessageLatency, MessageLogger, MoreQuickReactions, MusicRichPresence, MutedServersActivityBadge, MutualGroupDMs, NewGuildSettings, NoBlockedMessages, NoF1, NoMaskedUrlPaste, NoMiddleClickPaste, NoMosaic, NoOnboardingDelay, NoPendingCount, NoProfileThemes, NoReplyMention, NoServerEmojis, NoSystemBadge, NotificationVolume, NoTypingAnimation, NoUnblockToJump, oneko, OnePingPerDM, OpenInApp, OverrideForumDefaults, PauseInvitesForever, PermissionsViewer, petpet, PlainFolderIcon, QuickMention, ReadAllNotificationsButton, RelationshipNotifier, ReplaceGoogleSearch, ReplyTimestamp, ReverseImageSearch, ReviewDB, SecretRingToneEnabler, SendTimestamps, ServerListIndicators, ShowAllMessageButtons, ShowTimeoutDuration, SilentMessageToggle, SilentTyping, SpotifyControls, StartupTimings, StreamerModeOnStream, TextReplace, Translate, TypingTweaks, Unindent, UnlockedAvatarZoom, UnsuppressEmbeds, UserVoiceShow, ValidReply, VcNarrator, VencordToolbox, ViewRaw, VoiceDownload, VolumeBooster, XSOverlay
 
 ## Not possible
 
