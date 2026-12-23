@@ -992,9 +992,9 @@ declare namespace Equicord {
         forwardMessage?(channelId: string, messageId: string): boolean;
         /** Opens the thread of a message in an open channel, or the form to start one. */
         openMessageThread?(channelId: string, messageId: string): boolean;
-        /** Opens Phoenix's report dialog for a message of an open channel. Windows only for now, like the two below. */
+        /** Opens Phoenix's report dialog for a message of an open channel. */
         reportMessage?(channelId: string, messageId: string): boolean;
-        /** Ends the reply that waits in a channel's message box. */
+        /** Ends the reply that waits in a channel's message box. Windows only for now, like closeEditor. */
         closeReply?(channelId: string): boolean;
         /** Closes the editor on a message without saving. */
         closeEditor?(channelId: string): boolean;
