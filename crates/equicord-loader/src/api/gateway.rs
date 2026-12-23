@@ -497,8 +497,13 @@ fn peek_top_level_event(frame: &[u8]) -> Option<Option<&str>> {
 // Runs the before handlers on a JSON frame. None means nobody listens, so the
 // original frame goes through untouched.
 pub fn inbound(frame: &[u8]) -> Option<Dispatch> {
+    let peeked = peek_top_level_event(frame);
+    if peeked == Some(Some("READY")) {
+        // It comes once, and what a plugin changes in it cannot be made up for later.
+        crate::bridge::wait_for_plugins();
+    }
     let entries_empty = ENTRIES_COUNT.load(Ordering::Acquire) == 0;
-    if let Some(peeked) = peek_top_level_event(frame) {
+    if let Some(peeked) = peeked {
         let ev = peeked?;
         let ingest_state = crate::api::state::interested(ev);
         if !ingest_state && entries_empty {
@@ -625,6 +630,21 @@ pub fn has_outbound_listeners() -> bool {
     OUTBOUND_COUNT.load(Ordering::Acquire) != 0
 }
 
+/// Phoenix names the servers it has in its cache when it logs in, and then Discord leaves out their names, roles and
+/// channels. The plugins have no such cache, so it asks for whole servers. None when nothing is left out.
+fn asking_for_whole_guilds(identify: &str) -> Option<String> {
+    let mut data: Value = serde_json::from_str(identify).ok()?;
+    let versions = data
+        .get_mut("client_state")?
+        .get_mut("guild_versions")?
+        .as_object_mut()?;
+    if versions.is_empty() {
+        return None;
+    }
+    versions.clear();
+    Some(data.to_string())
+}
+
 fn outbound_handlers(key: &str) -> Vec<Handler> {
     ENTRIES
         .read()
@@ -682,20 +702,20 @@ pub fn outbound_op(bytes: &[u8]) -> Option<u8> {
 // Runs outbound before/after handlers on a JSON wire frame `{"op":N,"d":...}`.
 // None means nobody listens to outbound frames for this op.
 pub fn outbound(frame: &[u8]) -> Option<OutboundDispatch> {
-    if !has_outbound_listeners() {
-        return None;
-    }
     let mut envelope: BTreeMap<&str, &RawValue> = serde_json::from_slice(frame).ok()?;
     let op: u8 = serde_json::from_str(envelope.get("op")?.get()).ok()?;
     let name = op_name(op);
     let key = format!("equicord:out:{name}");
     let handlers = outbound_handlers(&key);
-    if handlers.is_empty() {
+    let d_raw = envelope.get("d").map_or("null", |raw| raw.get());
+    let whole = (op == GatewayOp::Identify as u8)
+        .then(|| asking_for_whole_guilds(d_raw))
+        .flatten();
+    if handlers.is_empty() && whole.is_none() {
         return None;
     }
-    let d_raw = envelope.get("d").map_or("null", |raw| raw.get());
-    let mut current_d = d_raw.to_owned();
-    let mut changed = false;
+    let mut changed = whole.is_some();
+    let mut current_d = whole.unwrap_or_else(|| d_raw.to_owned());
     let mut after = Vec::new();
     let make_payload = |d: &str| format!(r#"{{"op":{op},"name":"{name}","d":{d}}}"#);
 
@@ -753,6 +773,24 @@ mod tests {
     use crate::api::settings_model::tests::LOCK;
 
     const FRAME: &[u8] = br#"{"t":"TEST_EVENT","s":7,"op":0,"d":{"id":"123456789012345678","n":1}}"#;
+
+    #[test]
+    fn the_login_asks_for_whole_guilds() {
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let sent = |versions: Value| {
+            let state = json!({ "guild_versions": versions, "highest_last_message_id": "0" });
+            let frame = json!({ "op": 2, "d": { "capabilities": 5, "client_state": state } });
+            outbound(frame.to_string().as_bytes()).map(|dispatch| match dispatch.verdict {
+                OutboundVerdict::Replace(next) => serde_json::from_str::<Value>(&next).unwrap(),
+                _ => Value::Null,
+            })
+        };
+        let whole = sent(json!({ "1": { "version": 3 } })).unwrap();
+        assert_eq!(whole["d"]["client_state"]["guild_versions"], json!({}));
+        assert_eq!(whole["d"]["client_state"]["highest_last_message_id"], "0");
+        assert_eq!(whole["d"]["capabilities"], 5);
+        assert!(sent(json!({})).is_none());
+    }
 
     #[test]
     fn frames_nobody_listens_to_are_untouched() {

@@ -34,6 +34,7 @@ include!(concat!(env!("OUT_DIR"), "/builtin.rs"));
 // headroom for JSON parse/stringify across plugins than hot-path message events.
 const BEFORE_LIMIT: Duration = Duration::from_millis(100);
 const READY_BEFORE_LIMIT: Duration = Duration::from_millis(1500);
+const LOADING_LIMIT: Duration = Duration::from_secs(15);
 
 pub(crate) fn b64_decode(s: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity((s.len() / 4) * 3);
@@ -405,6 +406,19 @@ fn after_taken() {
 }
 
 static STALLED: AtomicBool = AtomicBool::new(false);
+/// Whether the JS thread is still loading plugins, and answers nothing.
+static LOADING: AtomicBool = AtomicBool::new(false);
+
+/// Blocks while plugins load, for the event that comes once and may come first.
+pub(crate) fn wait_for_plugins() {
+    let since = Instant::now();
+    while LOADING.load(Ordering::Acquire) {
+        if since.elapsed() >= LOADING_LIMIT {
+            return log("plugins: still loading, the first session data goes through without them");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
 
 fn task_done() {
     if STALLED.swap(false, Ordering::Relaxed) {
@@ -439,7 +453,7 @@ pub(crate) fn dispatch_input_notification(event: &str) {
 }
 
 fn ask(event: &str, data: &str) -> Verdict {
-    if STALLED.load(Ordering::Relaxed) {
+    if STALLED.load(Ordering::Relaxed) || LOADING.load(Ordering::Acquire) {
         return Verdict::Pass;
     }
     let (reply, answer) = sync_channel(1);
@@ -801,6 +815,15 @@ fn builtin(name: &str) -> Option<Source> {
         .find(|source| source.name == name)
 }
 
+/// Ends the loading when it goes, also when the JS thread does.
+struct Loading;
+
+impl Drop for Loading {
+    fn drop(&mut self) {
+        LOADING.store(false, Ordering::Release);
+    }
+}
+
 pub fn start() {
     let (high_sender, high_tasks) = channel();
     let (sender, tasks) = channel();
@@ -813,10 +836,12 @@ pub fn start() {
     settings_model::on_change(|key| {
         send_priority(Task::Setting(key.to_owned()));
     });
+    LOADING.store(true, Ordering::Release);
     let spawned = std::thread::Builder::new()
         .name("equicord-js".to_owned())
         .stack_size(2 << 20)
         .spawn(move || {
+            let loading = Loading;
             let mut engine = match engine::Engine::new() {
                 Ok(engine) => engine,
                 Err(err) => return log(&format!("plugins: the JS engine could not start: {err}")),
@@ -859,9 +884,11 @@ pub fn start() {
             if cfg!(feature = "dev") {
                 watch();
             }
+            drop(loading);
             engine.run_prioritized(&high_tasks, &tasks);
         });
     if let Err(err) = spawned {
+        LOADING.store(false, Ordering::Release);
         log(&format!("plugins: the JS thread could not start: {err}"));
     }
 }

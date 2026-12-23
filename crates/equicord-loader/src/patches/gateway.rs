@@ -559,9 +559,6 @@ unsafe extern "C-unwind" {
 extern "C-unwind" fn eq_gateway_encode_detour(session: *const u8, text: *mut [usize; 3], out: *mut u8) -> arm64::Pair {
     let tramp = OUT_ENCODE_TRAMP.load(Ordering::Acquire);
     let call = || unsafe { arm64::call_sret(tramp, out, [session as usize, text as usize, 0, 0, 0, 0, 0, 0]) };
-    if !gateway::has_outbound_listeners() {
-        return call();
-    }
     // SAFETY: `text` is a valid Phoenix `String`.
     let bytes = unsafe { phoenix_string_bytes(text) };
     if !should_intercept_at_encode(bytes) {
@@ -585,7 +582,7 @@ extern "C-unwind" fn encode_detour(out: *mut u8, session: *const u8, text: *mut 
     let original: EncodeOutbound = unsafe { std::mem::transmute(OUT_ENCODE_TRAMP.load(Ordering::Acquire)) };
     let screened = COMMAND_FRAME.with(|frame| frame.replace(0));
     // SAFETY: `text` is a valid Phoenix `String`.
-    if !gateway::has_outbound_listeners() || screened == unsafe { (*text)[1] } {
+    if screened == unsafe { (*text)[1] } {
         return original(out, session, text);
     }
     // SAFETY: `text` is a valid Phoenix `String`.
