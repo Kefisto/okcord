@@ -60,6 +60,8 @@ pub(crate) enum Mode {
     Download,
     // A whole library, also over a slow line.
     Update,
+    // A repository somebody waits for.
+    Repository,
     #[cfg(not(feature = "quickjs"))]
     Plugin,
 }
@@ -96,9 +98,10 @@ pub(crate) fn send(request: &Value, body: Option<(Vec<u8>, &'static str)>, mode:
         #[cfg(not(feature = "quickjs"))]
         Mode::Plugin => (Duration::from_millis(1500), 2 << 20),
         Mode::Update => (Duration::from_secs(15 * 60), 64 << 20),
+        Mode::Repository => (Duration::from_secs(90), 64 << 20),
         _ => (Duration::from_secs(15), 10 << 20),
     };
-    let follow = matches!(mode, Mode::Download | Mode::Update)
+    let follow = matches!(mode, Mode::Download | Mode::Update | Mode::Repository)
         && url.starts_with("https://")
         && method == "GET"
         && body.is_none()

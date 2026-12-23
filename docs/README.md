@@ -6,7 +6,8 @@
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | You want to change something: setup, checks, commits, pull requests |
 | [architecture.md](architecture.md) | You want to know how the loader gets into Phoenix and what its parts do |
 | [style.md](style.md) | You are writing Rust or TypeScript here |
-| [plugins.md](plugins.md) | You are writing a plugin |
+| [custom-plugins.md](custom-plugins.md) | You want to install or write a plugin of your own |
+| [plugins.md](plugins.md) | You are writing a plugin for Okcord, or want to know what one can do |
 | [parity.md](parity.md) | You want to know which plugins and plugin APIs match Equicord |
 | [quickcss.md](quickcss.md) | You are writing QuickCSS or a theme |
 | [../AGENTS.md](../AGENTS.md) | You are locating Phoenix code or running the locator tests, or you are a coding agent |

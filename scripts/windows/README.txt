@@ -13,6 +13,9 @@ RU
 4. Настройки Discord, раздел Okcord, Plugins. Включай плагины по одному.
    Первый запуск может быть секунд на 10 дольше.
 
+Свои плагины: там же, кнопка Install from Link, нужна ссылка на плагин с GitHub.
+Плагин может читать твои сообщения, ставь только от тех, кому доверяешь.
+
 Мод обновляется сам, новая версия включается при следующем запуске Discord.
 Выключить: Настройки, Updater.
 После обновления Discord мод может пропасть, тогда запусти install.bat ещё раз.
@@ -31,6 +34,9 @@ Client mods are against Discord's terms, an account can be disabled. Use a spare
    install.bat    installs the mod: version.dll next to Discord.exe, and one byte changed in it.
    uninstall.bat  removes the mod and restores the file.
 4. Discord settings, Okcord, Plugins. Turn plugins on one by one.
+
+Custom plugins: same page, Install from Link takes a link to a plugin on GitHub.
+A plugin can read your messages, only install what you trust.
 
 The mod updates itself, the new version runs from the next start of Discord on.
 To turn that off: Settings, Updater.

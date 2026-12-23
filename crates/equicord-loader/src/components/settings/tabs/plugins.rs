@@ -12,7 +12,7 @@ use crate::api::settings_model::{self, Choices, Literal, Setting};
 #[cfg(any(windows, target_os = "macos"))]
 use crate::api::{rest, users};
 use crate::bridge;
-#[cfg(any(windows, target_os = "macos"))]
+use crate::bridge::user_plugins::{self, install};
 use crate::components::artwork;
 use crate::components::gpui::{
     Ask, Choice, Div, Gpui, MODAL_SIZE_MD, Places, PoolFull, SwitchAction, forget_text_inputs, interned,
@@ -23,6 +23,7 @@ use crate::components::gpui::{ViewRefusal, interned_asset};
 use crate::patches::relaunch;
 #[cfg(any(windows, target_os = "macos"))]
 use crate::plugin_api::badges::recognition;
+use crate::plugin_api::notifications;
 use crate::plugins::{self, Plugin};
 
 const SURFACE: [f32; 4] = [0.65, 0.08, 0.52, 0.05];
@@ -56,6 +57,8 @@ const SHOW_FAVORITES: &str = "show-favorites";
 const SHOW_USERPLUGINS: &str = "show-userplugins";
 const FAVORITES_KEY: &str = "plugins.favorites";
 
+const PLUGIN_GUIDE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/docs/custom-plugins.md");
+
 const DISABLE_ALL_ASK: Ask = Ask {
     title: "Disable All Plugins",
     message: "Are you sure you want to disable every non-required plugin? You may need to restart Discord.",
@@ -68,6 +71,13 @@ const RESET_MODAL_ASK: Ask = Ask {
     message: "Reset all settings for this plugin back to their default values?",
     confirm: "Reset",
     action: reset_modal_plugin,
+};
+
+const REMOVE_ASK: Ask = Ask {
+    title: "Remove Plugin",
+    message: "Are you sure you want to delete this plugin? Its settings are kept.",
+    confirm: "Remove",
+    action: remove_modal_plugin,
 };
 
 const STATUSES: [Choice; 5] = [
@@ -105,6 +115,8 @@ static MODAL_PLUGIN: Mutex<Option<&'static str>> = Mutex::new(None);
 static ERRORS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 static REVEALED_INPUT: Mutex<Option<&'static str>> = Mutex::new(None);
 static COLOR_PICKER: Mutex<Option<&'static str>> = Mutex::new(None);
+static PLUGIN_LINK: Mutex<String> = Mutex::new(String::new());
+static ARMED_REMOVE: Mutex<Option<&'static str>> = Mutex::new(None);
 static SEARCH: Mutex<String> = Mutex::new(String::new());
 static STATUS: Mutex<&'static str> = Mutex::new(SHOW_ALL);
 static TAGS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
@@ -613,7 +625,7 @@ const ROW_STRIDE: f32 = CARD_HEIGHT + ROW_GAP;
 // Generous overscan (8 rows = 864px above and below the viewport) prevents any pop-in
 // during fast macOS trackpad flicks while keeping mounted cards ~10x lower than 364.
 const OVERSCAN_ROWS: usize = 8;
-const PLUGINS_HEADER_ESTIMATE: f32 = 440.0;
+const PLUGINS_HEADER_ESTIMATE: f32 = 580.0;
 const VIRTUALIZE_THRESHOLD_ROWS: usize = 24;
 const ICON_COLUMNS: usize = 9;
 const ICON_ROW_STRIDE: f32 = 84.0;
@@ -2146,6 +2158,215 @@ fn setting_row(
 }
 
 // The body of Phoenix's modal for a plugin, laid out like Equicord's PluginModal.
+fn open_plugins_folder() {
+    let folder = user_plugins::folder();
+    match std::fs::create_dir_all(&folder) {
+        Ok(()) => super::equicord::open(folder.as_os_str()),
+        Err(err) => notifications::show_with_kind(format!("Could not open the plugins folder: {err}"), 3),
+    }
+}
+
+fn open_plugin_guide() {
+    super::equicord::open(OsStr::new(PLUGIN_GUIDE));
+}
+
+fn open_install() {
+    install::forget_failure();
+    PLUGIN_LINK.lock().unwrap_or_else(|err| err.into_inner()).clear();
+    if !open_custom_view_modal("Install a Plugin", MODAL_SIZE_MD, install_modal) {
+        notifications::show_with_kind("Could not open the install dialog.", 3);
+    }
+}
+
+fn install_modal(g: &Gpui, _: &str) -> Div {
+    let link = PLUGIN_LINK.lock().unwrap_or_else(|err| err.into_inner()).clone();
+    let warning = g.rich_text(
+        &[(
+            "A plugin can read your messages and act with your account. Only install plugins from people you trust.",
+            None,
+        )],
+        13.0,
+        YELLOW,
+        |_| {},
+    );
+    let body = g.child(g.stack(12.0), g.notice("icons/Warning.svg", YELLOW, warning));
+    let body = g.child(
+        body,
+        g.text(
+            "Link to a GitHub repository, a folder in one, or a .ts or .js file",
+            14.0,
+            600.0,
+            TEXT,
+        ),
+    );
+    let Some(input) = g.text_input(
+        || g.div(),
+        "user-plugin-link",
+        &link,
+        "https://github.com/...",
+        |_, text| {
+            *PLUGIN_LINK.lock().unwrap_or_else(|err| err.into_inner()) = text.to_owned();
+        },
+    ) else {
+        return g.child(
+            body,
+            g.text("The text field is unavailable on this build.", 14.0, 0.0, MUTED),
+        );
+    };
+    g.button_for_with(
+        g.child(body, input),
+        "user-plugin-install",
+        "Install and Turn On",
+        PRIMARY,
+        MEDIUM,
+        link.trim().is_empty() || install::busy(),
+        |_| {
+            install::install(&PLUGIN_LINK.lock().unwrap_or_else(|err| err.into_inner()));
+            crate::components::gpui::close_view_modal();
+        },
+    )
+}
+
+fn remove_modal_plugin() {
+    let plugin = *MODAL_PLUGIN.lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(entry) = plugin.and_then(user_plugins::entry) {
+        install::remove(&entry.file);
+        crate::components::gpui::close_view_modal();
+    }
+}
+
+// The second press deletes, for a plugin that has no page to ask on.
+fn remove_broken(file: &'static str) {
+    let mut armed = ARMED_REMOVE.lock().unwrap_or_else(|err| err.into_inner());
+    if armed.take_if(|armed| *armed == file).is_some() {
+        install::remove(file);
+    } else {
+        *armed = Some(file);
+    }
+}
+
+fn broken_plugin(g: &Gpui, entry: &user_plugins::Entry) -> Option<Div> {
+    let error = entry.error.as_deref()?;
+    let text = g.rich_text(&[(&format!("{}: {error}", entry.file), None)], 13.0, RED, |_| {});
+    let line = g.notice("icons/Warning.svg", RED, text);
+    let Some(file) = entry.origin.as_ref().and_then(|_| interned(&entry.file).ok()) else {
+        return Some(line);
+    };
+    let armed = *ARMED_REMOVE.lock().unwrap_or_else(|err| err.into_inner()) == Some(file);
+    let label = if armed { "Confirm Removal" } else { "Remove" };
+    Some(g.button_for_with(
+        g.child(g.stack(6.0), line),
+        file,
+        label,
+        DANGER_SECONDARY,
+        SMALL,
+        false,
+        remove_broken,
+    ))
+}
+
+// The list below works out which rows are in view from a fixed height above it.
+const MOST_BROKEN: usize = 5;
+
+fn user_plugins_card(g: &Gpui) -> Div {
+    let card = g.child(
+        g.card(8.0, 16.0, SURFACE, true),
+        g.text("Your Own Plugins", 16.0, 600.0, TEXT),
+    );
+    let card = g.child(
+        card,
+        g.text(
+            "Install plugins other people made for Phoenix, or put your own into the plugins folder. They load without a restart.",
+            14.0,
+            0.0,
+            MUTED,
+        ),
+    );
+    let mut card = g.child(
+        card,
+        g.action_row(
+            true,
+            None,
+            &[
+                (
+                    "\u{2003}\u{2002}Install from Link",
+                    "icons/Link.svg",
+                    100.0,
+                    open_install,
+                ),
+                (
+                    "\u{2003}\u{2002}Plugins Folder",
+                    artwork::FOLDER,
+                    90.0,
+                    open_plugins_folder,
+                ),
+                (
+                    "\u{2003}\u{2002}Write a Plugin",
+                    "icons/Pencil.svg",
+                    88.0,
+                    open_plugin_guide,
+                ),
+            ],
+        ),
+    );
+    if install::busy() {
+        card = g.child(card, g.text("Downloading...", 13.0, 0.0, MUTED));
+    } else if let Some(error) = install::last_failure() {
+        card = g.child(card, g.text(&error, 13.0, 0.0, RED));
+    }
+    let entries = user_plugins::entries();
+    let broken = entries.iter().filter(|entry| entry.error.is_some()).count();
+    card = entries
+        .iter()
+        .filter_map(|entry| broken_plugin(g, entry))
+        .take(MOST_BROKEN)
+        .fold(card, |card, line| g.child(card, line));
+    if broken > MOST_BROKEN {
+        let more = format!("{} more plugins have a problem, see okcord.log.", broken - MOST_BROKEN);
+        card = g.child(card, g.text(&more, 13.0, 0.0, MUTED));
+    }
+    card
+}
+
+// Where a user plugin came from, and what can be done with it.
+fn user_plugin_footer(g: &Gpui, plugin: &'static Plugin) -> Div {
+    let Some(entry) = user_plugins::entry(plugin.name) else {
+        return g.div();
+    };
+    let mut footer = g.stack(8.0);
+    if let Some(error) = &entry.error {
+        footer = g.child(footer, g.text(error, 13.0, 0.0, RED));
+    }
+    let Some(origin) = entry.origin else {
+        let place = format!("This plugin is {} in your plugins folder.", entry.file);
+        return g.child(footer, g.text(&place, 12.0, 0.0, MUTED));
+    };
+    footer = g.child(
+        footer,
+        g.rich_text(&[(&origin, interned(&origin).ok())], 12.0, LINK, open_link),
+    );
+    let buttons = match interned(&format!("update {}", plugin.name)) {
+        Ok(id) => g.button_for_with(
+            row(g, 8.0, START),
+            id,
+            "Update",
+            SECONDARY,
+            SMALL,
+            install::busy(),
+            |id| install::update(id.trim_start_matches("update ")),
+        ),
+        Err(_) => row(g, 8.0, START),
+    };
+    let remove = g.confirm_button(|| row(g, 0.0, START), "Remove", DANGER, SMALL, None, false, &REMOVE_ASK);
+    g.child(
+        footer,
+        match remove {
+            Some(remove) => g.child(buttons, remove),
+            None => buttons,
+        },
+    )
+}
+
 pub(crate) fn modal(g: &Gpui, name: &str) -> Div {
     let Some(plugin) = plugins::all().into_iter().find(|plugin| plugin.name == name) else {
         return g.div();
@@ -2258,7 +2479,7 @@ pub(crate) fn modal(g: &Gpui, name: &str) -> Div {
     }
     let visible: Vec<_> = plugin.settings.iter().filter(|setting| !setting.hidden).collect();
     let footer = if plugin.userplugin {
-        g.div()
+        user_plugin_footer(g, plugin)
     } else {
         let source_url = interned(&format!("{REPO_URL}/search?q={}", plugin.name)).ok();
         g.rich_text(
@@ -2481,8 +2702,14 @@ pub fn render(g: &Gpui) -> Div {
     let page = g.child(page, stats);
     let page = g.child(page, ui_elements_button(g));
     let search = SEARCH.lock().unwrap_or_else(|err| err.into_inner()).clone();
-    let status = *STATUS.lock().unwrap_or_else(|err| err.into_inner());
-    let picked = TAGS.lock().unwrap_or_else(|err| err.into_inner()).clone();
+    let mut status = *STATUS.lock().unwrap_or_else(|err| err.into_inner());
+    let mut picked = TAGS.lock().unwrap_or_else(|err| err.into_inner()).clone();
+    // A user plugin that left takes its choices with it.
+    if user == 0 && status == SHOW_USERPLUGINS {
+        status = SHOW_ALL;
+    }
+    let tags = cached_tags(&plugins);
+    picked.retain(|&picked| tags.iter().any(|tag| tag.value == picked));
     let filtered = !search.is_empty() || status != SHOW_ALL || !picked.is_empty();
     let mut filter_header = g.child(row(g, 8.0, SPACE_BETWEEN), g.text("Filters", 16.0, 600.0, TEXT));
     if filtered {
@@ -2511,7 +2738,6 @@ pub fn render(g: &Gpui) -> Div {
         filters = g.child(filters, input);
     }
     let statuses = &STATUSES[..if user > 0 { 5 } else { 4 }];
-    let tags = cached_tags(&plugins);
     let controls = halves(
         g,
         g.select("plugin-status", statuses, status, false, |status| {
@@ -2529,7 +2755,11 @@ pub fn render(g: &Gpui) -> Div {
             super::super::reset_outer_scroll();
         }),
     );
-    let page = g.child(page, g.child(filters, controls));
+    let mut page = g.child(page, g.child(filters, controls));
+    // Typing in the search scrolls to the top, so nothing may push it out of view.
+    if !filtered {
+        page = g.child(page, user_plugins_card(g));
+    }
     let search_lower = if search.is_empty() {
         String::new()
     } else {

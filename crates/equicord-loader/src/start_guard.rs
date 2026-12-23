@@ -4,6 +4,7 @@
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::components::settings::tabs::updater;
@@ -14,6 +15,14 @@ const MOST_FAILED: usize = 2;
 const SETTLED: Duration = Duration::from_secs(30);
 const OPENED: Duration = Duration::from_secs(10);
 const RECORD: &str = ".starts";
+
+static RETRY: AtomicBool = AtomicBool::new(false);
+
+/// Whether the start before this one failed. The user's own plugins sit such a start out, so one of
+/// them can't be taken for a broken update or keep the settings page that removes it out of reach.
+pub fn is_retry() -> bool {
+    RETRY.load(Ordering::Relaxed)
+}
 
 // Ids are used again, the time a process was created tells the two apart.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -102,6 +111,7 @@ fn write(record: &Path, starts: &[Process]) {
 fn admit(record: &Path, this: Process, runs: impl Fn(&Process) -> bool) -> bool {
     let (mut starts, mut failed): (Vec<Process>, Vec<Process>) = read(record).into_iter().partition(runs);
     let refused = failed.len() >= MOST_FAILED;
+    RETRY.store(!failed.is_empty(), Ordering::Relaxed);
     if refused {
         // The next start tries again, and one more failure is enough to refuse the one after it.
         failed.truncate(MOST_FAILED - 1);

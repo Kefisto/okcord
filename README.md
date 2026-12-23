@@ -40,6 +40,10 @@ You need Discord Phoenix, the mod does nothing for the old client. The files are
 
 Turn plugins on in Discord's settings under **Okcord**. If Discord crashes, run `uninstall.bat` and look at `%LOCALAPPDATA%\Okcord\okcord.log`. Read a log before you post it.
 
+## Custom plugins
+
+Settings, Okcord, Plugins, **Install from Link** takes a link to a plugin on GitHub. A folder with an `index.ts` in the plugins folder works too, the mod compiles the TypeScript itself. [docs/custom-plugins.md](docs/custom-plugins.md) says how to install and write them. They have to be made for the Rust client, plugins for the old Vencord almost never work.
+
 ## Build it yourself
 
 You need [Git](https://git-scm.com), [Rust](https://rustup.rs), [just](https://just.systems), [Node.js](https://nodejs.org) 22.18 or newer, [pnpm](https://pnpm.io) and Discord Phoenix. On Windows also the MSVC build tools.
@@ -66,6 +70,8 @@ The log on Linux is `~/.local/share/okcord/okcord.log`. The updater inside the m
 ## По-русски
 
 Плагины Vencord для нового Discord на Rust (Phoenix). Скачать: [okcord-win-x64.zip](https://github.com/Kefisto/okcord/releases/latest), распаковать и запустить `try-once.bat`, а если всё нравится, `install.bat`. Открытый Discord скрипты закроют сами. Убрать мод: `uninstall.bat`.
+
+Свои плагины: Настройки, Okcord, Plugins, **Install from Link**, туда вставляется ссылка на плагин с GitHub. Или положи папку с `index.ts` в папку плагинов, мод сам всё соберёт. Нужны плагины для Discord на Rust, плагины для старого Vencord почти никогда не подойдут. Подробнее: [docs/custom-plugins.md](docs/custom-plugins.md).
 
 Форк Equicord 2, к командам Vencord, Equicord и Discord отношения не имеет. В живом Discord вместе работают 158 плагинов, около пятидесяти проверены руками, остальные только тестами, поэтому бери запасной аккаунт. Полностью готовы 113 плагинов из 168, остальное расписано в [docs/vencord-parity.md](docs/vencord-parity.md). Баги пиши сюда, а не в Equicord.
 

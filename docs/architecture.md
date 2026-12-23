@@ -79,7 +79,7 @@ The answers are kept per build, so the second start of the same build does not s
 - `api/` is what that object reaches: gateway events (`gateway.rs`), Discord's REST API through Phoenix's own HTTP client (`rest.rs`), cached users (`users.rs`), toasts (`notifications.rs`) and the settings store (`settings_model.rs`).
 - A hook that asks plugins before Phoenix goes on (`gatewayBefore`, `onBeforeMessageSend`) holds a Phoenix thread. It waits at most 100 ms, then the data goes through unchanged.
 - `plugins/` (inside the loader) has the native plugins written in Rust (NoTrack, the devtools switch, the build expiry patch) and `natives.rs`, the registry of Rust functions a TypeScript plugin imports from `@utils/native`.
-- Only a build with the `dev` feature reads plugins from disk. Any file in that folder runs as code inside Discord, so a normal build ignores it.
+- `bridge/user_plugins/` loads the plugins in the user's plugins folder and installs them from a link. It compiles their TypeScript with `plugins/userPlugins/compile.ts`, which `plugins/bundleUserPlugins.ts` bundles with sucrase and the shared modules into `dist/user-plugins/compile.js`. That runs in a QuickJS of its own without host functions, and its result is kept in `cache/user-plugins/`. [custom-plugins.md](custom-plugins.md) is the guide for users.
 
 [plugins.md](plugins.md) is the guide for writing one.
 
@@ -100,7 +100,7 @@ The loader keeps everything in one folder: `%LOCALAPPDATA%\Okcord` on Windows, `
 | `settings/` | The settings store |
 | `plugins-data/` | One JSON file per plugin, for `Storage` from `@api/Storage` |
 | `cache/` | The located answers of the current Phoenix build |
-| `plugins/` | Plugins loaded from disk, read by dev builds only |
+| `plugins/` | The user's own plugins |
 
 ## Tests
 

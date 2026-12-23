@@ -159,6 +159,11 @@ pub fn download_update(url: &str, done: impl FnOnce(Result<Response, String>) + 
     fetch(&request, None, Mode::Update, Box::new(done));
 }
 
+pub fn download_repository(url: &str, done: impl FnOnce(Result<Response, String>) + Send + 'static) {
+    let request = serde_json::json!({ "path": url });
+    fetch(&request, None, Mode::Repository, Box::new(done));
+}
+
 pub fn external(request: &Value, done: impl FnOnce(Result<Response, String>) + Send + 'static) {
     let body = (!request["body"].is_null()).then(|| (request["body"].to_string().into_bytes(), "application/json"));
     fetch(request, body, Mode::External, Box::new(done));

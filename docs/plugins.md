@@ -292,13 +292,7 @@ cargo build --release
 
 Then start Phoenix as the [README](../README.md#running) says and turn the plugin on in Settings, Equicord, Plugins. What the plugin logs and every error it throws is in `equicord.log`.
 
-A loader built with the `dev` feature also reads `.js` files from the `plugins` folder of the Equicord folder and reloads one when it changes, which saves the rebuild while you work on the TypeScript:
-
-```sh
-cargo build --release -p equicord-loader --features dev
-```
-
-Copy your bundle from `dist/plugins` into that folder. A file there replaces the built-in plugin of the same name. [architecture.md](architecture.md#files-on-disk) says where the Equicord folder is.
+To try a change without a rebuild, copy the plugin's folder into the `plugins` folder of the Okcord folder. It is loaded again each time a file in it changes, and replaces the built-in plugin of the same name. Imports from outside of the plugin's folder do not work there, copy the bundle from `dist/plugins` instead. [custom-plugins.md](custom-plugins.md) has the rest, [architecture.md](architecture.md#files-on-disk) says where the Okcord folder is.
 
 ## Before the pull request
 

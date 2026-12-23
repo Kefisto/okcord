@@ -12,7 +12,7 @@ use rquickjs::{CatchResultExt, Context, Ctx, Function, Object, Persistent, Runti
 use serde_json::{Value, json};
 
 use super::prelude_bytecode::PreludeBytecode;
-use super::{MetaEntry, Source, Task, b64_decode};
+use super::{MetaEntry, Source, Task, b64_decode, user_plugins};
 use crate::api::gateway::{self, Verdict};
 #[path = "plugin_settings.rs"]
 mod plugin_settings;
@@ -924,8 +924,7 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                     });
                 }
                 "refresh" => {
-                    let _ = crate::plugin_api::notifications::on_app(gpui::Gpui::notify_current_view);
-                    let _ = gpui::redraw_view();
+                    super::refresh_settings();
                 }
                 _ => return false,
             }
@@ -1558,15 +1557,33 @@ impl Engine {
 
     pub fn load(&mut self, source: Source) {
         let name = source.name.clone();
+        let userplugin = source.userplugin;
         if let Err(err) = self.try_load(source, None, None) {
+            if userplugin {
+                user_plugins::failed(&name, &err);
+            }
             self.release(&name);
             plugins::unregister(&name);
             log(&format!("{name}: failed to load: {err}"));
             if self.runtime.is_job_pending() {
                 self.rebuild(&name);
             }
+            if userplugin {
+                self.load_replaced(&name);
+            }
         }
         self.run_audio();
+    }
+
+    // The built-in plugin runs when the user's plugin in its place can't.
+    fn load_replaced(&mut self, name: &str) {
+        let Some(source) = super::builtin(name) else { return };
+        if let Some(host) = Image::host()
+            && let Some(status) = declared::load(&host, name, &source.patches, source.enabled())
+        {
+            log(&status);
+        }
+        self.load(source);
     }
 
     pub fn load_with_cache(
@@ -1576,12 +1593,19 @@ impl Engine {
         cache_dirty: &mut bool,
     ) {
         let name = source.name.clone();
+        let userplugin = source.userplugin;
         if let Err(err) = self.try_load(source, Some(meta_cache), Some(cache_dirty)) {
+            if userplugin {
+                user_plugins::failed(&name, &err);
+            }
             self.release(&name);
             plugins::unregister(&name);
             log(&format!("{name}: failed to load: {err}"));
             if self.runtime.is_job_pending() {
                 self.rebuild(&name);
+            }
+            if userplugin {
+                self.load_replaced(&name);
             }
         }
     }
@@ -1638,6 +1662,9 @@ impl Engine {
                 self.shared.settings.borrow_mut().remove(name);
                 self.release(name);
                 log(&format!("{name}: failed to start: {err}"));
+                if self.loaded[index].plugin.userplugin {
+                    user_plugins::failed(name, &err);
+                }
                 if self.runtime.is_job_pending() {
                     self.rebuild(name);
                 }
@@ -2317,6 +2344,7 @@ impl Engine {
                     }
                     None => log(&format!("plugins: unloaded {name}")),
                 }
+                super::refresh_settings();
             }
             Task::Image {
                 plugin,

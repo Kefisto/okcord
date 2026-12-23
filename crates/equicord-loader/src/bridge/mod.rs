@@ -5,6 +5,7 @@ mod engine;
 mod engine;
 #[cfg(feature = "quickjs")]
 mod prelude_bytecode;
+pub(crate) mod user_plugins;
 #[cfg(not(feature = "quickjs"))]
 pub(crate) use engine::fetch_public;
 
@@ -16,7 +17,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, SyncSender, channel, sync_channel};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -708,28 +709,23 @@ fn save_meta_cache(path: &PathBuf, cache: &BTreeMap<String, MetaEntry>) {
 // A user plugin replaces a built-in one with the same name. Rust plugins are never replaced.
 fn sources() -> Vec<Source> {
     let mut sources: Vec<Source> = Vec::with_capacity(BUILTIN.len());
-    let mut add = |label: &str, parsed: Result<Source, String>| match parsed {
-        Ok(source) if plugins::all().iter().any(|plugin| plugin.name == source.name) => {
-            log(&format!(
-                "plugins: {label} uses the name of a native plugin, {}",
-                source.name
-            ));
-        }
-        Ok(source) => match sources.iter_mut().find(|other| other.name == source.name) {
-            Some(slot) => *slot = source,
-            None => sources.push(source),
-        },
-        Err(err) => log(&format!("plugins: {label} could not be read: {err}")),
+    let mut add = |source: Source| match sources.iter_mut().find(|other| other.name == source.name) {
+        Some(slot) => *slot = source,
+        None => sources.push(source),
     };
     for &(label, code) in BUILTIN {
-        add(label, parse_static(code));
-    }
-    for path in plugin_files().into_keys() {
-        match std::fs::read_to_string(&path) {
-            Ok(code) => add(&path.display().to_string(), parse_cow(Cow::Owned(code), true)),
-            Err(err) => log(&format!("plugins: {} could not be read: {err}", path.display())),
+        match parse_static(code) {
+            Ok(source) if plugins::all().iter().any(|plugin| plugin.name == source.name) => {
+                log(&format!(
+                    "plugins: {label} uses the name of a native plugin, {}",
+                    source.name
+                ));
+            }
+            Ok(source) => add(source),
+            Err(err) => log(&format!("plugins: {label} could not be read: {err}")),
         }
     }
+    user_plugins::sources().into_iter().for_each(add);
     sources
 }
 
@@ -743,79 +739,79 @@ pub fn patch_builtins(image: &Image) -> Vec<String> {
         .collect()
 }
 
-// Any file there runs as code, so only dev builds read it.
-fn plugin_files() -> BTreeMap<PathBuf, SystemTime> {
-    if !cfg!(feature = "dev") {
-        return BTreeMap::new();
-    }
-    std::fs::read_dir(home().join("plugins"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| entry.path().extension().is_some_and(|extension| extension == "js"))
-        .filter_map(|entry| Some((entry.path(), entry.metadata().ok()?.modified().ok()?)))
-        .collect()
-}
-
-// Reloads a user plugin when its file changes, and brings back the built-in it
-// replaced when the file is removed.
-fn watch() {
-    let mut seen = plugin_files();
-    let mut names: BTreeMap<PathBuf, String> = seen
-        .keys()
-        .filter_map(|path| {
-            Some((
-                path.clone(),
-                parse(&std::fs::read_to_string(path).ok()?, true).ok()?.name,
-            ))
-        })
-        .collect();
+// Loads what is new or changed in the plugins folder and unloads what left it, which brings back the
+// built-in plugin it replaced.
+fn watch(mut loaded: BTreeMap<String, u64>) {
+    let mut before = loaded.clone();
     let spawned = std::thread::Builder::new()
         .name("equicord-plugin-watch".to_owned())
+        .stack_size(4 << 20)
         .spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(1));
-                let now = plugin_files();
-                for (path, modified) in &now {
-                    if seen.get(path) == Some(modified) {
-                        continue;
-                    }
-                    let source = std::fs::read_to_string(path)
-                        .map_err(|err| err.to_string())
-                        .and_then(|code| parse(&code, true));
-                    match source {
-                        Ok(source) => {
-                            if let Some(old) = names
-                                .insert(path.clone(), source.name.clone())
-                                .filter(|old| *old != source.name)
-                            {
-                                send_priority(Task::Reload {
-                                    name: old.clone(),
-                                    source: builtin(&old),
-                                });
-                            }
-                            send_priority(Task::Reload {
-                                name: source.name.clone(),
-                                source: Some(source),
-                            });
-                        }
-                        Err(err) => log(&format!("plugins: {} could not be read: {err}", path.display())),
-                    }
-                }
-                for path in seen.keys().filter(|path| !now.contains_key(*path)) {
-                    if let Some(name) = names.remove(path) {
-                        send_priority(Task::Reload {
-                            source: builtin(&name),
-                            name,
-                        });
-                    }
-                }
-                seen = now;
+                let now = user_plugins::stamps();
+                sync_folder(&mut loaded, &before, &now);
+                before = now;
             }
         });
     if let Err(err) = spawned {
         log(&format!("plugins: the plugin folder watch could not start: {err}"));
     }
+}
+
+fn sync_folder(loaded: &mut BTreeMap<String, u64>, before: &BTreeMap<String, u64>, now: &BTreeMap<String, u64>) {
+    let reload = |name: String, source: Option<Source>| send_priority(Task::Reload { name, source });
+    let gone: Vec<String> = loaded.keys().filter(|file| !now.contains_key(*file)).cloned().collect();
+    let mut freed = !gone.is_empty();
+    for file in gone {
+        loaded.remove(&file);
+        match user_plugins::removed(&file) {
+            Some(name) => reload(name.clone(), builtin(&name)),
+            None => {
+                refresh_settings();
+                continue;
+            }
+        };
+    }
+    let mut bundler = user_plugins::Bundler::default();
+    for (file, stamp) in now {
+        // A folder that is still being written to waits until it stays the same for a round.
+        if loaded.get(file) == Some(stamp) || before.get(file) != Some(stamp) {
+            continue;
+        }
+        loaded.insert(file.clone(), *stamp);
+        let old = user_plugins::entries()
+            .into_iter()
+            .find(|entry| entry.file == *file)
+            .and_then(|entry| entry.plugin);
+        // One that no longer compiles keeps running as it was.
+        let Some(source) = bundler.load(file) else {
+            refresh_settings();
+            continue;
+        };
+        if let Some(old) = old.filter(|old| *old != source.name) {
+            reload(old.clone(), builtin(&old));
+            freed = true;
+        }
+        reload(source.name.clone(), Some(source));
+    }
+    // A plugin that was refused because another had its name gets its turn in the next round.
+    if freed {
+        for entry in user_plugins::entries().iter().filter(|entry| entry.error.is_some()) {
+            loaded.remove(&entry.file);
+        }
+    }
+}
+
+// Draws the settings page again after something it shows changed on another thread.
+fn refresh_settings() {
+    let _ = crate::plugin_api::notifications::on_app(crate::components::gpui::Gpui::notify_current_view);
+    let _ = crate::components::gpui::redraw_view();
+}
+
+fn is_builtin(name: &str) -> bool {
+    let line = format!("// @name {name}\n");
+    BUILTIN.iter().any(|(_, code)| code.starts_with(&line))
 }
 
 fn builtin(name: &str) -> Option<Source> {
@@ -856,6 +852,8 @@ pub fn start() {
                 Ok(engine) => engine,
                 Err(err) => return log(&format!("plugins: the JS engine could not start: {err}")),
             };
+            // Taken before the plugins are read, so what changes meanwhile counts as a change.
+            let stamps = user_plugins::stamps();
             let list = sources();
             let has_userplugins = list.iter().any(|s| s.userplugin && !s.patches.is_empty());
             let host = has_userplugins.then(Image::host).flatten();
@@ -891,9 +889,7 @@ pub fn start() {
                 plugins::all().len(),
                 engine.active_count()
             ));
-            if cfg!(feature = "dev") {
-                watch();
-            }
+            watch(stamps);
             drop(loading);
             engine.run_prioritized(&high_tasks, &tasks);
         });
