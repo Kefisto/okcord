@@ -85,11 +85,14 @@ fn speak(args: &Value) -> Result<Value, String> {
         {
             let sapi_rate = ((rate - 1.0) * 5.0).round().clamp(-10.0, 10.0) as i32;
             let sapi_vol = (volume * 100.0).round().clamp(0.0, 100.0) as u32;
-            let _ = clean_cmd("powershell.exe")
+            // -WindowStyle hides a console only after it has come up over Discord.
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let _ = std::os::windows::process::CommandExt::creation_flags(
+                &mut clean_cmd("powershell.exe"),
+                CREATE_NO_WINDOW,
+            )
                 .args([
                     "-NoProfile",
-                    "-WindowStyle",
-                    "Hidden",
                     "-Command",
                     "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Rate = [int]$env:EQ_TTS_RATE; $s.Volume = [int]$env:EQ_TTS_VOL; if ($env:EQ_TTS_VOICE) { try { $s.SelectVoice($env:EQ_TTS_VOICE) } catch {} }; $s.Speak($env:EQ_TTS_TEXT)",
                 ])
