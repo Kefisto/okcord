@@ -1672,22 +1672,30 @@ fn host_key_thunk(image: &Image, reader: usize, site: usize) -> Result<usize, St
     Ok(start)
 }
 
-fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
-    // Avatar::new(&str) is called right before this lea, then the image calls.
-    let site = anchor(image, b"a11y-preview-status")?;
-    let (start, end) = image.function_bounds(site).ok_or("avatar preview function missing")?;
-    let (before, after): (Vec<_>, Vec<_>) = ops::code(image, start, end)
-        .iter()
-        .filter(|insn| matches!(insn.op, Op::Call(_)))
-        .filter_map(|insn| Some((insn.at, *direct_calls(image, insn.at, insn.len, false).ok()?.first()?)))
-        .filter(|&(_, target)| !(start..end).contains(&target))
-        .partition(|&(at, _)| at < site);
-    let (Some(&(_, new)), [_, setters @ ..]) = (before.last(), after.as_slice()) else {
-        return Err("avatar preview calls missing".to_owned());
-    };
-    // Avatar::new sets the ring (none) and the size index (3, 32px) with one 16-bit store of 0x3ff; the size is
-    // its high byte.
-    let size = flow::walk_with_output(image, new, new + 0x100, |insn, state| match insn.op {
+const AVATAR_TYPE: &[u8] = b"mana_gpui::components::avatar::Avatar";
+
+#[derive(PartialEq)]
+struct AvatarSource {
+    image: usize,
+    flag: usize,
+    source: usize,
+    into_any: usize,
+    len: usize,
+}
+
+// The callee of a call that `flow::walk_outlined` visits in `[start, end)` or in a run outlined from it.
+fn walked_callee(image: &Image, start: usize, end: usize, insn: &ops::Insn) -> Option<usize> {
+    match insn.op {
+        Op::Call(ops::Target::Direct(at)) if !(start..end).contains(&insn.at) => Some(at),
+        Op::Call(_) => direct_calls(image, insn.at, insn.len, false).ok()?.first().copied(),
+        _ => None,
+    }
+}
+
+// Avatar::new(&str) sets the ring (none) and the size index (3, 32px) with one 16-bit store of 0x3ff. The size is
+// its high byte.
+fn avatar_size_offset(image: &Image, new: usize) -> Option<usize> {
+    flow::walk_with_output(image, new, new + 0x100, |insn, state| match insn.op {
         Op::Store { src, mem, size: 2, .. } if state.operand(src) == Value::Constant(0x3ff) => {
             match state.address(mem, 1) {
                 Value::Offset {
@@ -1699,26 +1707,31 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
         }
         _ => ControlFlow::Continue(()),
     })
-    .ok_or("Avatar size field missing")?;
-    let name = b"mana_gpui::components::avatar::Avatar";
-    let mut converts: Vec<usize> = after
-        .iter()
-        .map(|&(_, target)| target)
-        .filter(|&at| {
-            flow::addresses(image, at, at + 0xc0)
-                .iter()
-                .any(|&(_, to)| image.read(to, name.len()) == Some(&name[..]))
-        })
-        .collect();
-    converts.sort_unstable();
-    converts.dedup();
-    let [into_any] = converts.as_slice() else {
-        return Err(format!(
-            "Avatar into AnyElement not unique ({} matches)",
-            converts.len()
-        ));
-    };
-    let into_any = *into_any;
+}
+
+// Avatar::new and its size field, from a function at `site` that makes an avatar with an empty name. Rust passes
+// an empty &str as the address 1 and the length 0, which the constructors taking a SharedString never get.
+fn avatar_new(image: &Image, site: usize) -> Result<(usize, usize), String> {
+    let (start, end) = image.function_bounds(site).ok_or("outside a function")?;
+    let name = usize::from(!image.arm64);
+    let mut found = Vec::new();
+    flow::walk_outlined::<()>(image, flow::Returns::InRegister, start, end, |insn, state| {
+        if (state.argument(name), state.argument(name + 1)) == (Value::Constant(1), Value::Constant(0))
+            && let Some(new) = walked_callee(image, start, end, insn)
+            && let Some(size) = avatar_size_offset(image, new)
+        {
+            found.push((new, size));
+        }
+        ControlFlow::Continue(())
+    });
+    choose(found, Survivors::Agree, Ok).named("Avatar::new(\"\")")
+}
+
+// The function at `site` gives an avatar its picture with `avatar.source(image(url).quality(2).flag(1))` and turns
+// it into an AnyElement.
+fn avatar_source(image: &Image, site: usize) -> Result<AvatarSource, String> {
+    let (start, end) = image.function_bounds(site).ok_or("outside a function")?;
+    let passed = if image.arm64 { 1 } else { 2 };
     let copied_len = |setter: usize| {
         let body = setter..setter + 0x100;
         flow::walk_outlined(
@@ -1733,10 +1746,66 @@ fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
             },
         )
     };
-    let (from_string, flag, source, avatar_len) = setters
-        .windows(4)
-        .find_map(|calls| Some((calls[0].1, calls[2].1, calls[3].1, copied_len(calls[3].1)?)))
-        .ok_or("Avatar size missing from its source setter")?;
+    // Each callee with the callee whose result it last got as its first argument.
+    let mut given: BTreeMap<usize, Option<usize>> = BTreeMap::new();
+    let mut chains = Vec::new();
+    flow::walk_outlined::<()>(image, flow::Returns::InRegister, start, end, |insn, state| {
+        let Some(callee) = walked_callee(image, start, end, insn) else {
+            return ControlFlow::Continue(());
+        };
+        let before = |function: usize| given.get(&function).copied().flatten();
+        if let Value::Returned(Some(flag)) = state.argument(passed)
+            && let Some(from_string) = before(flag).and_then(before)
+            && before(from_string).is_none()
+            && let Some(len) = copied_len(callee)
+        {
+            chains.push((from_string, flag, callee, len));
+        }
+        given.insert(
+            callee,
+            match state.argument(0) {
+                Value::Returned(from) => from,
+                _ => None,
+            },
+        );
+        ControlFlow::Continue(())
+    });
+    let (from_string, flag, source, len) = choose(chains, Survivors::Agree, Ok).named("Avatar image chain")?;
+    let into_any = choose(given.into_keys(), Survivors::One, |at| {
+        flow::addresses(image, at, at + 0xc0)
+            .iter()
+            .any(|&(_, to)| image.read(to, AVATAR_TYPE.len()) == Some(AVATAR_TYPE))
+            .then_some(at)
+            .ok_or_else(|| format!("{at:#x} does not name the type"))
+    })
+    .named("Avatar into AnyElement")?;
+    Ok(AvatarSource {
+        image: from_string,
+        flag,
+        source,
+        into_any,
+        len,
+    })
+}
+
+fn prepare_avatars(image: &Image) -> Result<Avatars, String> {
+    // The accessibility settings preview made all of these calls up to 2.0.102113, later it is another component.
+    const PREVIEW: &[u8] = b"a11y-preview-status";
+    let sites = |key: &[u8]| {
+        let strings = image.find(key).into_iter();
+        strings.flat_map(|string| image.lea_refs(string)).collect::<Vec<_>>()
+    };
+    let new_at = |key| choose(sites(key), Survivors::Agree, |site| avatar_new(image, site)).named("Avatar::new");
+    let source_at =
+        |key| choose(sites(key), Survivors::Agree, |site| avatar_source(image, site)).named("Avatar picture calls");
+    let (new, size) = new_at(PREVIEW).or_else(|_| new_at(b"go-live-channel-face"))?;
+    let AvatarSource {
+        image: from_string,
+        flag,
+        source,
+        into_any,
+        len: avatar_len,
+    } = source_at(PREVIEW).or_else(|_| source_at(b"call-tile-avatar"))?;
     if size >= avatar_len || avatar_len > size_of::<AvatarBuffer>() {
         return Err(format!(
             "Avatar is 0x{avatar_len:x} bytes with its size index at 0x{size:x}, expected at most 0x{:x}",
