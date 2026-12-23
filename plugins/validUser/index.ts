@@ -5,6 +5,27 @@ import { getCachedUser } from "@api/Users";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
+type Badge = [id: string, description: string, icon: string, link: string];
+
+const BUGS = "https://support.discord.com/hc/en-us/articles/360046057772-Discord-Bugs";
+const HYPESQUAD = "https://discord.com/settings/hypesquad-online";
+/** The badges Discord gives for the public flags of a user, by the bit of the flag. */
+const FLAG_BADGES: Record<number, Badge> = {
+    0: ["staff", "Discord Staff", "5e74e9b61934fc1f67c65515d1f7e60d", "https://discord.com/company"],
+    1: ["partner", "Partnered Server Owner", "3f9748e53446a137a052f3454e2de41e", "https://discord.com/partners"],
+    2: ["hypesquad", "HypeSquad Events", "bf01d1073931f921909045f3a39fd264", "https://discord.com/hypesquad"],
+    3: ["bug_hunter_level_1", "Discord Bug Hunter", "2717692c7dca7289b35297368a940dd0", BUGS],
+    6: ["hypesquad_house_1", "HypeSquad Bravery", "8a88d63823d8a71cd5e390baa45efa02", HYPESQUAD],
+    7: ["hypesquad_house_2", "HypeSquad Brilliance", "011940fd013da3f7fb926e4a1cd2e618", HYPESQUAD],
+    8: ["hypesquad_house_3", "HypeSquad Balance", "3aa41de486fa12454c3761e8e223442e", HYPESQUAD],
+    9: ["early_supporter", "Early Supporter", "7060786766c9c840eb3019e725d2b358", "https://discord.com/settings/premium"],
+    14: ["bug_hunter_level_2", "Discord Bug Hunter", "848f79194d4be5ff5f81505cbd0ce1e6", BUGS],
+    17: ["verified_developer", "Early Verified Bot Developer", "6df5892e0f35b051f8b61eace34f4967", ""],
+    18: ["certified_moderator", "Moderator Programs Alumni", "fee1624003e2fee35cb398e125dc479b", "https://discord.com/safety"],
+    22: ["active_developer", "Active Developer", "6bdc42827a38498929a4920da12695d9", "https://support-dev.discord.com/hc/en-us/articles/10113997751447"],
+};
+const NITRO: Badge = ["premium", "Subscriber", "2ba85e8026a8614b640c2837bcdfe21b", "https://discord.com/settings/premium"];
+
 const MENTION_RE = /<@!?(\d{17,20})>/g;
 const userCache = new Map<string, Record<string, any>>();
 const missingUsers = new Set<string>();
@@ -153,6 +174,29 @@ function hydrateMentions(msg: Record<string, any>, fetchMissing = true): boolean
     return changed;
 }
 
+/** What the user alone tells of a profile Discord does not show, as you share no server. */
+function profileOf(user: Record<string, any>): Record<string, any> {
+    const flags = Number(user.public_flags) || 0;
+    const badges = Object.entries(FLAG_BADGES).filter(([bit]) => flags & 1 << Number(bit)).map(([, badge]) => badge);
+    if (user.premium_type || !user.bot && (user.banner || user.avatar?.startsWith?.("a_"))) badges.push(NITRO);
+    return {
+        user,
+        badges: badges.map(([id, description, icon, link]) => link ? { id, description, icon, link } : { id, description, icon }),
+        guild_badges: [],
+        connected_accounts: [],
+        mutual_guilds: [],
+        mutual_friends: [],
+        mutual_friends_count: 0,
+        widgets: [],
+        application_role_connections: [],
+        premium_since: null,
+        premium_guild_since: null,
+        premium_type: user.premium_type ?? null,
+        legacy_username: null,
+        user_profile: { bio: "", pronouns: "", accent_color: user.accent_color ?? null, banner: user.banner ?? null },
+    };
+}
+
 function fetchUnresolved(messageId: string): void {
     const entry = unresolved.get(messageId);
     for (const id of entry?.ids ?? []) fetchUser(id, entry!.channelId, messageId);
@@ -203,6 +247,13 @@ definePlugin({
     },
 
     gatewayBefore: {
+        "equicord:profile-refused"(reply: { url: string; body: unknown; }) {
+            const id = /^\/users\/(\d+)\/profile/.exec(reply.url)?.[1];
+            const user = id && userCache.get(id);
+            // Fetched now, it is there when the profile is opened again.
+            if (!user) return void (id && fetchUser(id));
+            return { ...reply, body: profileOf(user) };
+        },
         MESSAGE_CREATE(msg: Record<string, any>) {
             if (msg?.author?.id) cacheUser(msg.author);
             if (hydrateMentions(msg)) return msg;

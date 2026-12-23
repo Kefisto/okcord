@@ -38,6 +38,8 @@ mod native_accessories;
 #[path = "message_header.rs"]
 mod header;
 
+#[cfg(target_arch = "x86_64")]
+pub(crate) use native_accessories::runtime::append_extension;
 pub(crate) use native_accessories::runtime::append_icon;
 #[cfg(any(
     all(target_arch = "x86_64", any(windows, target_os = "linux")),

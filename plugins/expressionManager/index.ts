@@ -201,6 +201,7 @@ const FRECENCY_URL = "/users/@me/settings-proto/2";
 const STICKER_FRECENCY = 4;
 const EMOJI_FRECENCY = 6;
 const REACTION_FRECENCY = 13;
+const MOST_LISTED = 100;
 const frequent = new Map<number, Set<string>>();
 
 /** Emojis are keyed by a string, stickers by a little-endian fixed64. */
@@ -229,7 +230,14 @@ function readFrecency(settings: unknown, partial: boolean): void {
     }
 }
 
-async function removeFromRecents(number: number, id: string): Promise<void> {
+let lastRemoval = Promise.resolve();
+
+/** One after the other, as each sends back the whole map it read. */
+function removeFromRecents(number: number, id: string): Promise<void> {
+    return lastRemoval = lastRemoval.then(() => sendRemoval(number, id));
+}
+
+async function sendRemoval(number: number, id: string): Promise<void> {
     try {
         const { body } = await RestAPI.get<{ settings: string; }>({ url: FRECENCY_URL });
         const { found } = take(fromBase64(body.settings), number);
@@ -443,6 +451,43 @@ const settings = definePluginSettings({
         description: 'Add "Remove from Recents" option to the context menu of frequently used expressions',
         default: true,
         onChange: () => registerMenus(),
+    },
+    defaultRecents: {
+        type: OptionType.COMPONENT,
+        description: "Default emojis you use frequently",
+        hidden() {
+            return !this.store.recents;
+        },
+        // Phoenix does not say which default emoji its menu was opened on, so these are taken out here.
+        render(): Equicord.UiNode {
+            const groups = [[EMOJI_FRECENCY, "Emoji Picker"], [REACTION_FRECENCY, "Reactions"]] as const;
+            return {
+                type: "stack",
+                gap: 8,
+                children: [
+                    { type: "heading", title: "Default Emojis in Your Recents", description: "Click one to remove it. This resets its usage history and cannot be undone. Custom emojis and stickers have a row in their context menu." },
+                    ...groups.flatMap(([number, title]): Equicord.UiNode[] => {
+                        const names = [...frequent.get(number) ?? []].filter(name => !/^\d{17,20}$/.test(name)).sort();
+                        if (!names.length) return [];
+                        return [
+                            { type: "text", text: title, weight: 600 },
+                            {
+                                type: "row",
+                                gap: 4,
+                                wrap: true,
+                                children: names.slice(0, MOST_LISTED).map((name): Equicord.UiNode => ({
+                                    type: "button", id: `recent-${number}-${name}`, label: `:${name}:`, variant: "secondary", size: "small", action: `remove:${number}:${name}`,
+                                })),
+                            },
+                        ];
+                    }),
+                ],
+            };
+        },
+        onAction(action) {
+            const [, number, name] = /^remove:(\d+):(.+)$/.exec(action) ?? [];
+            if (name) void removeFromRecents(Number(number), name).then(() => equicord.refreshSettingsTab());
+        },
     },
 });
 

@@ -271,38 +271,9 @@
         return out;
     };
 
-    const _b64Table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    const bytesToBase64 = bytes => {
-        let out = "";
-        for (let i = 0; i < bytes.length; i += 3) {
-            const b0 = bytes[i];
-            const b1 = i + 1 < bytes.length ? bytes[i + 1] : 0;
-            const b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
-            const n = (b0 << 16) | (b1 << 8) | b2;
-            out += _b64Table[(n >> 18) & 63] + _b64Table[(n >> 12) & 63]
-                + (i + 1 < bytes.length ? _b64Table[(n >> 6) & 63] : "=")
-                + (i + 2 < bytes.length ? _b64Table[n & 63] : "=");
-        }
-        return out;
-    };
-    const base64ToBytes = str => {
-        const clean = String(str).replace(/[^A-Za-z0-9+/=_-]/g, "");
-        const out = [];
-        let buf = 0, bits = 0;
-        for (let i = 0; i < clean.length; i++) {
-            const c = clean[i];
-            if (c === "=") break;
-            const idx = c === "-" ? 62 : c === "_" ? 63 : _b64Table.indexOf(c);
-            if (idx < 0) continue;
-            buf = (buf << 6) | idx;
-            bits += 6;
-            if (bits >= 8) {
-                bits -= 8;
-                out.push((buf >> bits) & 255);
-            }
-        }
-        return new Uint8Array(out);
-    };
+    // In Rust, as a file of some megabytes would take a plugin's whole time limit here.
+    const bytesToBase64 = bytes => host.bytesToBase64(bytes);
+    const base64ToBytes = text => host.base64ToBytes(String(text));
 
     const loopbackHttpHost = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::(\d+))?(?:[/?#]|$)/i;
     const isAllowedFetchUrl = url => {
@@ -702,36 +673,17 @@
         }
     }
 
-    const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     const invalidCharacter = message => Object.assign(new Error(message), { name: "InvalidCharacterError" });
     const btoa = data => {
         const text = String(data);
         if (/[^\0-\xff]/.test(text)) throw invalidCharacter("btoa takes Latin-1 text only");
-        let out = "";
-        for (let at = 0; at < text.length; at += 3) {
-            const [a, b, c] = [0, 1, 2].map(offset => text.charCodeAt(at + offset));
-            const word = a << 16 | (b || 0) << 8 | (c || 0);
-            out += BASE64[word >> 18] + BASE64[word >> 12 & 63]
-                + (Number.isNaN(b) ? "=" : BASE64[word >> 6 & 63]) + (Number.isNaN(c) ? "=" : BASE64[word & 63]);
-        }
-        return out;
+        return host.encodeBase64(text);
     };
     const atob = data => {
         let text = String(data).replace(/[\t\n\f\r ]/g, "");
         if (text.length % 4 === 0) text = text.replace(/==?$/, "");
         if (text.length % 4 === 1 || /[^A-Za-z\d+/]/.test(text)) throw invalidCharacter("atob got invalid base64");
-        let out = "";
-        let bits = 0;
-        let word = 0;
-        for (const char of text) {
-            word = word << 6 | BASE64.indexOf(char);
-            bits += 6;
-            if (bits >= 8) {
-                bits -= 8;
-                out += String.fromCharCode(word >> bits & 0xff);
-            }
-        }
-        return out;
+        return host.decodeBase64(text);
     };
         codecApis = { TextEncoder, TextDecoder, atob, btoa };
         return codecApis;
@@ -2841,6 +2793,8 @@
                 })(),
                 memberList: makeSlot("member_list"),
                 serverList: makeSlot("server_list"),
+                deviceRows: makeSlot("device_row"),
+                profileEditor: makeSlot("profile_editor"),
                 nicknameIcons,
                 profileSections,
                 profileCollections,

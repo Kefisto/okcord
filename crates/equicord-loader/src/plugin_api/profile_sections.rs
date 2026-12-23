@@ -29,6 +29,8 @@ static SCOPE_APP: AtomicUsize = AtomicUsize::new(0);
 static SCOPE_SIDE_BAR: AtomicBool = AtomicBool::new(false);
 static CARD_MODE: AtomicUsize = AtomicUsize::new(0);
 static MEMBER_SINCE_SHOWN: AtomicBool = AtomicBool::new(false);
+/// Whose profile was drawn last, in a popout or modal and beside a DM.
+static SHOWN: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
 const MAX_PROFILE_SECTIONS: usize = 8;
 #[cfg(target_arch = "x86_64")]
@@ -962,13 +964,29 @@ fn card_user(card: usize) -> u64 {
     }
 }
 
+/// Remembers whose card is drawn, and says whether it is the one beside a DM.
+#[cfg(target_arch = "x86_64")]
+fn note_shown(card: usize, user: u64) -> bool {
+    // SAFETY: `card` is the card Phoenix is rendering, and the mode offset was located in its body.
+    let side_bar = card >= 0x10000 && unsafe { ((card + CARD_MODE.load(Ordering::Relaxed)) as *const u8).read() } == 2;
+    if crate::plugin_api::extensions::is_snowflake(user) {
+        SHOWN[usize::from(side_bar)].store(user, Ordering::Relaxed);
+    }
+    side_bar
+}
+
+#[cfg(target_arch = "x86_64")]
+fn shown_profile(args: &Json) -> Result<Json, String> {
+    let user = SHOWN[usize::from(args[0] == true)].load(Ordering::Relaxed);
+    Ok(if user == 0 { Json::Null } else { json!(user.to_string()) })
+}
+
 #[cfg(target_arch = "x86_64")]
 extern "C-unwind" fn popout_detour(out: *mut u8, card: usize, a: usize, b: usize, cx: usize) -> *mut u8 {
     // SAFETY: set before the entry is patched.
     let original: Body = unsafe { core::mem::transmute(POPOUT_TRAMP.load(Ordering::Acquire)) };
     let user = card_user(card);
-    // SAFETY: `card` is the card Phoenix is rendering, and the mode offset was located in this body.
-    let side_bar = card >= 0x10000 && unsafe { ((card + CARD_MODE.load(Ordering::Relaxed)) as *const u8).read() } == 2;
+    let side_bar = note_shown(card, user);
     SCOPE_SIDE_BAR.store(side_bar, Ordering::Relaxed);
     MEMBER_SINCE_SHOWN.store(false, Ordering::Relaxed);
     SCOPE_USER.store(user, Ordering::Relaxed);
@@ -997,7 +1015,9 @@ extern "C-unwind" fn about_detour(out: *mut u8, card: usize, a: usize, b: usize,
     // SAFETY: set before the entry is patched.
     let original: Body = unsafe { core::mem::transmute(MODAL_TRAMP.load(Ordering::Acquire)) };
     let result = original(out, card, a, b, cx);
-    eq_profile_div_post(out, card_user(card));
+    let user = card_user(card);
+    note_shown(card, user);
+    eq_profile_div_post(out, user);
     result
 }
 
@@ -1019,7 +1039,9 @@ extern "C-unwind" fn about_detour(
     // SAFETY: set before the entry is patched.
     let original: About = unsafe { core::mem::transmute(MODAL_TRAMP.load(Ordering::Acquire)) };
     let result = original(out, card, a, b, c, d, e, f);
-    eq_profile_div_post(out, card_user(card));
+    let user = card_user(card);
+    note_shown(card, user);
+    eq_profile_div_post(out, user);
     result
 }
 
@@ -1052,18 +1074,21 @@ pub fn install(image: &Image) -> String {
         ));
     }
     match unsafe { Hook::install_all(&targets) } {
-        Ok(()) => format!(
-            "profile_sections: hooked popout at {:#x}, about section at {} and {}, user at card {:#x}",
-            bodies.popout_any - image.base,
-            bodies
-                .about_div
-                .map_or("none".to_owned(), |about_div| format!("{:#x}", about_div - image.base)),
-            member_since.map_or_else(
-                |err| format!("no member since: {err}"),
-                |found| format!("member since at {:#x}", found.dates - image.base)
-            ),
-            bodies.card_user
-        ),
+        Ok(()) => {
+            crate::plugins::natives::register("shownProfile", shown_profile);
+            format!(
+                "profile_sections: hooked popout at {:#x}, about section at {} and {}, user at card {:#x}",
+                bodies.popout_any - image.base,
+                bodies
+                    .about_div
+                    .map_or("none".to_owned(), |about_div| format!("{:#x}", about_div - image.base)),
+                member_since.map_or_else(
+                    |err| format!("no member since: {err}"),
+                    |found| format!("member since at {:#x}", found.dates - image.base)
+                ),
+                bodies.card_user
+            )
+        }
         Err((target, err)) => {
             MEMBER_SINCE_TRAMP.store(0, Ordering::Relaxed);
             format!("profile_sections: hook at {target:#x} failed: {err}")

@@ -137,6 +137,8 @@ pub const VALID_SLOTS: &[&str] = &[
     "expression_picker",
     "gif_picker",
     "spotify_player",
+    "device_row",
+    "profile_editor",
 ];
 
 #[derive(Clone, Debug)]
@@ -169,6 +171,8 @@ fn slot_bit(slot: &str) -> u32 {
         "expression_picker" => 1 << 11,
         "gif_picker" => 1 << 12,
         "spotify_player" => 1 << 13,
+        "device_row" => 1 << 14,
+        "profile_editor" => 1 << 15,
         _ => 0,
     }
 }

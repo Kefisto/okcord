@@ -20,6 +20,9 @@ const LARGEST_BUILDER: usize = 0x1000;
 const FEWEST_CALLERS: usize = 4;
 const MOST_OVERRIDES: usize = 20_000;
 const LONGEST_URL: usize = 2048;
+// Phoenix decodes data addresses itself, and copies the address of a picture each time it draws it.
+const LONGEST_DATA: usize = 2 << 20;
+const DATA_KINDS: [&str; 4] = ["png", "gif", "webp", "jpeg"];
 const LONGEST_ASSET: usize = 256;
 
 // The options record: size, scale, whether an animated hash plays, and one byte the builder itself writes.
@@ -326,7 +329,24 @@ extern "C-unwind" fn decoration(
     returned
 }
 
+fn is_picture_data(url: &str) -> bool {
+    url.len() <= LONGEST_DATA
+        && url
+            .strip_prefix("data:image/")
+            .and_then(|rest| rest.split_once(";base64,"))
+            .is_some_and(|(kind, data)| {
+                DATA_KINDS.contains(&kind)
+                    && !data.is_empty()
+                    && data
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='))
+            })
+}
+
 fn usable(url: &str) -> bool {
+    if url.starts_with("data:") {
+        return is_picture_data(url);
+    }
     url.len() <= LONGEST_URL
         && url.strip_prefix("https://").is_some_and(|rest| !rest.is_empty())
         && !url.chars().any(|c| c.is_whitespace() || c.is_control())
@@ -343,7 +363,7 @@ fn put<K: Eq + std::hash::Hash>(
         return Ok(Value::Bool(true));
     };
     if !usable(url) {
-        return Err("expected an https address".to_owned());
+        return Err("expected an https address or a picture as base64 data".to_owned());
     }
     if kept.len() >= MOST_OVERRIDES && !kept.contains_key(&key) {
         return Ok(Value::Bool(false));
@@ -368,6 +388,13 @@ fn set_user_banner(args: &Value) -> Result<Value, String> {
         .ok_or("setUserBanner expects a user id")?;
     let mut overrides = OVERRIDES.write().unwrap_or_else(PoisonError::into_inner);
     put(&mut overrides.banners, user, args[1].as_str())
+}
+
+fn user_banner_override(args: &Value) -> Result<Value, String> {
+    let user: Option<u64> = args[0].as_str().and_then(|user| user.parse().ok());
+    let overrides = OVERRIDES.read().unwrap_or_else(PoisonError::into_inner);
+    let url = overrides.banners.as_ref().and_then(|banners| banners.get(&user?));
+    Ok(url.map_or(Value::Null, |url| Value::from(url.as_str())))
 }
 
 fn set_avatar_decoration(args: &Value) -> Result<Value, String> {
@@ -396,7 +423,10 @@ pub fn install(image: &Image) -> String {
             Ok(target) => {
                 match builder {
                     Builder::Avatar => natives::register("setUserAvatar", set_user_avatar),
-                    Builder::UserBanner => natives::register("setUserBanner", set_user_banner),
+                    Builder::UserBanner => {
+                        natives::register("setUserBanner", set_user_banner);
+                        natives::register("userBannerOverride", user_banner_override);
+                    }
                     Builder::Decoration => natives::register("setAvatarDecoration", set_avatar_decoration),
                     _ => {}
                 }
@@ -439,7 +469,7 @@ mod tests {
     }
 
     #[test]
-    fn only_clean_https_addresses_are_kept() {
+    fn only_clean_https_and_picture_data_addresses_are_kept() {
         let mut kept = None;
         assert!(put(&mut kept, 1u64, Some("https://example.org/a.png")).is_ok());
         for bad in [
@@ -448,6 +478,10 @@ mod tests {
             "http://example.org/a.png",
             "file:///c:/a.png",
             "https://example.org/a b",
+            "data:image/svg+xml;base64,AAAA",
+            "data:image/png,AAAA",
+            "data:image/png;base64,",
+            "data:image/png;base64,AA AA",
         ] {
             assert!(put(&mut kept, 1u64, Some(bad)).is_err(), "{bad:?}");
         }
@@ -455,6 +489,7 @@ mod tests {
             kept.as_ref().unwrap().get(&1).map(String::as_str),
             Some("https://example.org/a.png")
         );
+        assert!(put(&mut kept, 1u64, Some("data:image/png;base64,iVBORw0KGgo=")).is_ok());
         put(&mut kept, 1u64, None).unwrap();
         assert!(kept.unwrap().is_empty());
     }

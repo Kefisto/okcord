@@ -22,6 +22,9 @@ const NATIVE_IDS: &[(&str, &str)] = &[
     ("titleBar", "app-title"),
     ("headerBar", "channel-header"),
     ("userArea", "account-row"),
+    ("profileBanner", "profile-banner"),
+    ("dmHeaderAvatar", "dm-header-avatar"),
+    ("dmWelcomeAvatar", "dm-welcome-avatar"),
 ];
 
 type Strings = BTreeMap<String, String>;
@@ -579,7 +582,7 @@ pub(crate) fn has_provider(native: &str) -> bool {
 ))]
 pub(crate) fn visit_style<T>(id: &str, visit: impl FnOnce(Strings, &[&SurfaceStyle]) -> T) -> T {
     if surface_name(id).is_none() {
-        return visit(Strings::new(), &[]);
+        return visit(super::theme_attributes::of_element(id), &[]);
     }
     let entries = ENTRIES.read().unwrap_or_else(|error| error.into_inner());
     let mut attributes = Strings::new();

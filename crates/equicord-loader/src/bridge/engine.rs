@@ -32,6 +32,7 @@ const PRELUDE: &str = include_str!(concat!(env!("OUT_DIR"), "/prelude.min.js"));
 static PRELUDE_HASH: LazyLock<u64> = LazyLock::new(|| fnv1a_64(FNV1A_64_OFFSET, PRELUDE.as_bytes()));
 static UPLOAD_CHUNKS: Mutex<BTreeMap<(String, u32), Vec<u8>>> = Mutex::new(BTreeMap::new());
 const TASK_LIMIT: Duration = Duration::from_secs(2);
+const MOST_PICKED_BYTES: u64 = 32 << 20;
 // How long past a time limit the jobs still queued keep being run. Each one is
 // interrupted at its next check, so this only has to outlast a long queue.
 const FLUSH_LIMIT: Duration = TASK_LIMIT;
@@ -198,6 +199,15 @@ fn b64_encode(bytes: &[u8]) -> String {
         });
     }
     out
+}
+
+// btoa and atob, whose texts have one character per byte. The prelude checks them first.
+fn encode_base64(binary: String) -> String {
+    b64_encode(&binary.chars().map(|byte| byte as u8).collect::<Vec<_>>())
+}
+
+fn decode_base64(text: String) -> String {
+    b64_decode(&text).into_iter().map(char::from).collect()
 }
 
 fn settle(
@@ -488,11 +498,11 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
             std::thread::spawn(move || {
                 let payload = match crate::components::settings::tabs::backup_restore::pick_json_path(None) {
                     None => json!({ "file": true, "cancelled": true }),
+                    Some(path) if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > MOST_PICKED_BYTES) => {
+                        json!({ "file": true, "error": "file is too large" })
+                    }
                     Some(path) => match std::fs::read_to_string(&path) {
-                        Ok(text) if text.len() <= settings_model::TEXT_LIMIT * 4 => {
-                            json!({ "file": true, "text": text })
-                        }
-                        Ok(_) => json!({ "file": true, "error": "file is too large" }),
+                        Ok(text) => json!({ "file": true, "text": text }),
                         Err(err) => json!({ "file": true, "error": err.to_string() }),
                     },
                 };
@@ -523,7 +533,7 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
                     .sum();
                 let payload = if paths.is_empty() {
                     json!({ "file": true, "cancelled": true })
-                } else if total > 32 << 20 {
+                } else if total > MOST_PICKED_BYTES {
                     json!({ "file": true, "error": "file is too large" })
                 } else {
                     paths
@@ -741,6 +751,21 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
             crate::plugin_api::commands::send_bot_message(&channel_id, &message).to_string()
         })?,
     )?;
+    host.set(
+        "bytesToBase64",
+        Function::new(ctx.clone(), |bytes: TypedArray<'js, u8>| {
+            // SAFETY: the bytes are read before any JS runs again.
+            b64_encode(unsafe { bytes.as_bytes() }.unwrap_or_default())
+        })?,
+    )?;
+    host.set(
+        "base64ToBytes",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, text: String| {
+            TypedArray::<u8>::new(ctx, b64_decode(&text))
+        })?,
+    )?;
+    host.set("encodeBase64", Function::new(ctx.clone(), encode_base64)?)?;
+    host.set("decodeBase64", Function::new(ctx.clone(), decode_base64)?)?;
     host.set(
         "generateId",
         Function::new(ctx.clone(), crate::plugin_api::commands::generate_id)?,

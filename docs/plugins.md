@@ -67,6 +67,9 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Change messages loaded from history, search, pins and mentions too | `rewriteHistory` next to `gatewayBefore.MESSAGE_CREATE` | `plugins/textReplace` |
 | Change a profile before Phoenix reads it | `onProfileResponse` | `plugins/noProfileThemes` |
 | Send a link somewhere else before Phoenix opens it | a `gatewayBefore` handler for `equicord:open-url` | `plugins/openInApp` |
+| Open a link the user clicked so that such handlers see it | `openLink` from `@utils/native` | `plugins/showConnections` |
+| Give a user a profile when Discord refuses theirs | a `gatewayBefore` handler for `equicord:profile-refused` | `plugins/validUser` |
+| Add to Discord's Devices page or the profile editor | `equicord.ui.deviceRows` and `equicord.ui.profileEditor` | `plugins/betterSessions`, `plugins/fakeProfileThemes` |
 | Show another picture as a user's banner or avatar decoration | `setUserBanner` and `setAvatarDecoration` from `@utils/native` | `plugins/usrbg`, `plugins/decor` |
 | Run a script in Phoenix's YouTube and Spotify embeds, on Windows x64 | `setEmbedScript` from `@utils/native` | `plugins/fixSpotifyEmbeds` |
 | Watch, change or send outgoing gateway frames | `gatewaySend` and `gatewaySendBefore`, or `addGatewaySendListener`, `addGatewaySendInterceptor` and `sendGatewayPayload` | `plugins/gameActivityToggle` |

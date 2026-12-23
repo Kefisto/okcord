@@ -3,6 +3,8 @@ import { registerStyle } from "@api/Styles";
 import { Devs } from "@utils/constants";
 import definePlugin from "@utils/types";
 
+// The attributes of messages, data-author-id, data-author-username and data-is-self, come from
+// plugin_api/theme_attributes.rs. Tabs of the settings have the id of the tab as their own.
 const STYLE_ID = "theme-attributes";
 const AVATAR_SIZES = [128, 256, 512, 1024, 2048, 4096] as const;
 

@@ -10,6 +10,8 @@ pub mod extensions;
 pub mod frecency;
 pub mod header_bar;
 pub mod images;
+#[cfg(target_arch = "x86_64")]
+pub mod leyline_slots;
 pub mod local_activity;
 pub mod member_list_decorators;
 pub(crate) mod message_accessories;
@@ -34,6 +36,11 @@ pub mod settings_sync;
 pub mod speaking;
 pub mod streamer_mode;
 pub(crate) mod surface_classes;
+#[cfg(any(
+    all(any(windows, target_os = "linux"), target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+pub(crate) mod theme_attributes;
 pub mod user_area;
 pub mod user_settings;
 pub(crate) mod voice_recorder;

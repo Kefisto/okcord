@@ -390,6 +390,21 @@ fn drop_node(drop_slow: usize, mut node: usize) {
     }
 }
 
+/// An owned column that takes over an element Phoenix just built. None where the builders are unknown, the element is
+/// still the caller's then.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+pub(crate) fn column_around(node: usize, spacing: f32) -> Option<usize> {
+    let targets = TARGETS.get()?;
+    // SAFETY: the builders take and return owned leyline elements, and the column takes over `node`.
+    unsafe {
+        let empty_div: extern "C-unwind" fn() -> usize = std::mem::transmute(targets.empty_div);
+        let flex_col: extern "C-unwind" fn(usize) -> usize = std::mem::transmute(targets.flex_col);
+        let gap: extern "C-unwind" fn(usize, f32) -> usize = std::mem::transmute(targets.gap);
+        let append: extern "C-unwind" fn(usize, usize) -> usize = std::mem::transmute(targets.append_child);
+        Some(append(gap(flex_col(empty_div()), spacing), node))
+    }
+}
+
 fn make_clickable(targets: &Targets, node: &mut usize) {
     let Some((make_mut, click_field)) = targets.click else {
         return;

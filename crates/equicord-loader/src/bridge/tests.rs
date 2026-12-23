@@ -2167,6 +2167,11 @@ fn text_codecs_and_base64_round_trip() {
                 r#"[atob("Zg=="), atob("Zm8"), atob(" Zm9v\n"), atob("//4=")]"#,
                 json!(["f", "fo", "foo", "\u{ff}\u{fe}"]),
             ),
+            // A picture, which has to be done within the time a plugin has.
+            (
+                r#"[btoa("\xff\x00\x10".repeat(1 << 20)).length, atob("/wAQ".repeat(1 << 20)) === "\xff\x00\x10".repeat(1 << 20)]"#,
+                json!([4 << 20, true]),
+            ),
             (r#"btoa("\u2713")"#, json!("InvalidCharacterError")),
             (r#"atob("Z")"#, json!("InvalidCharacterError")),
         ],
@@ -8193,7 +8198,7 @@ fn batch9_gateway_and_rest_plugins_watching_typing_unreads_friends_connections_a
     let _rest = rig.record_rest();
     static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
     OPENED.lock().unwrap().clear();
-    plugins::natives::register("openExternal", |args| {
+    plugins::natives::register("openLink", |args| {
         OPENED.lock().unwrap().push(args[0].as_str().unwrap().to_owned());
         Ok(Value::Null)
     });

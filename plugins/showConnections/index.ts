@@ -1,7 +1,7 @@
 import { definePluginSettings } from "@api/Settings";
 import { copyToClipboard } from "@utils/clipboard";
 import { Devs } from "@utils/constants";
-import { openExternal, showToast } from "@utils/native";
+import { openLink, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const Spacing = {
@@ -170,7 +170,7 @@ definePlugin({
     gateway: {
         "equicord:extension-click"({ slot, owner, action }: Equicord.UiClickEvent) {
             if (slot !== "profile_section" || owner !== "ShowConnections" || !action) return;
-            if (action.startsWith("https://")) openExternal?.(action);
+            if (action.startsWith("https://")) openLink?.(action);
             else if (action.startsWith("copy:") && copyToClipboard) {
                 copyToClipboard(action.slice(5));
                 showToast?.("Copied to clipboard!", "success");

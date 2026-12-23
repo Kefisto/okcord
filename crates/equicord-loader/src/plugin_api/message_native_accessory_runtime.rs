@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use iced_x86::{Code, Mnemonic, Register};
 
 use crate::components::gpui::{self, Gpui};
+use crate::components::settings::tabs::plugins::render_extension_node;
 use crate::patches::better_activities;
 use crate::plugin_api::extensions::{self, ExtensionEntry};
 use crate::utils::arguments::{self, Abi};
@@ -126,6 +127,8 @@ enum HostedContent {
     ))]
     Nickname(Vec<crate::plugin_api::nickname_icons::Icon>),
     Popover(Vec<ExtensionEntry>, RowIds),
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    Extension(&'static str, ExtensionEntry),
 }
 
 #[repr(C)]
@@ -225,6 +228,11 @@ unsafe extern "C-unwind" fn eq_accessory_render(
         }
         HostedContent::Icon(path, size, color) => {
             g.into_any(g.hover_icon(path, *size, *color, *color), out.cast());
+            return out;
+        }
+        HostedContent::Extension(slot, entry) => {
+            let node = render_extension_node(&g, slot, &entry.owner, &entry.id, &entry.meta["node"]);
+            g.into_any(node, out.cast());
             return out;
         }
         HostedContent::Popover(entries, row) => {
@@ -346,6 +354,12 @@ fn append_view(node: usize, content: HostedContent) -> usize {
         return node;
     };
     view.append_to(node, targets)
+}
+
+/// Draws a plugin's node as the last child of an element Phoenix just built.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+pub(crate) fn append_extension(node: usize, slot: &'static str, entry: ExtensionEntry) -> usize {
+    append_view(node, HostedContent::Extension(slot, entry))
 }
 
 pub(crate) fn hosts_views() -> bool {
