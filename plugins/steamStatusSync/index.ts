@@ -89,7 +89,8 @@ definePlugin({
             const previousStatus = lastStatus;
             const previousShowGame = lastShowGame;
             rememberStatus();
-            if (lastStatus === previousStatus && lastShowGame === previousShowGame) return;
+            // The settings arrive as an update once after the start.
+            if (previousStatus === undefined || lastStatus === previousStatus && lastShowGame === previousShowGame) return;
             if (lastStatus !== "online" && lastStatus !== "idle" && lastStatus !== "invisible" && lastStatus !== "dnd") return;
             const target = settings.store.goInvisibleIfActivityIsHidden && lastShowGame === false
                 ? SteamStatus.Invisible

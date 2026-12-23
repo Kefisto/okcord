@@ -4,7 +4,7 @@ import { RestAPI } from "@api/RestAPI";
 import { isPluginEnabled } from "@api/PluginManager";
 import { definePluginSettings, migratePluginSettings, Settings } from "@api/Settings";
 import * as Storage from "@api/Storage";
-import { getLegacyUserSetting } from "@api/UserSettings";
+import { getUserSetting } from "@api/UserSettings";
 import { Devs } from "@utils/constants";
 import { insertTextIntoChatInputBox } from "@utils/discord";
 import { log } from "@utils/Logger";
@@ -82,7 +82,7 @@ function reportProviderFailure(provider: Provider, error: unknown): void {
 }
 
 function getLocale(): string {
-    return String(getLegacyUserSetting("locale", "en-US") || "en-US");
+    return getUserSetting<string>("localization", "locale")?.getSetting() || "en-US";
 }
 
 function getTenorLocale(): string {

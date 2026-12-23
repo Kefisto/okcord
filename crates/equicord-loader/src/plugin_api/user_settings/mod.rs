@@ -1,5 +1,6 @@
 // Cached Discord user settings populated from Gateway READY / USER_SETTINGS_UPDATE
-// / USER_SETTINGS_PROTO_UPDATE, mirroring original Equicord's @api/UserSettings.
+// / USER_SETTINGS_PROTO_UPDATE, mirroring original Equicord's @api/UserSettings. Phoenix asks for a READY without the
+// proto and gets it by a request of its own, so then we do too.
 
 mod proto;
 
@@ -16,6 +17,8 @@ struct UserSettingsState {
     proto: Option<String>,
 }
 
+const UPDATE: &str = "USER_SETTINGS_PROTO_UPDATE";
+
 static STATE: RwLock<Option<UserSettingsState>> = RwLock::new(None);
 
 fn with_mut(f: impl FnOnce(&mut UserSettingsState)) {
@@ -28,14 +31,16 @@ fn with_mut(f: impl FnOnce(&mut UserSettingsState)) {
 pub fn ingest(event: &str, data: &Value) {
     match event {
         "READY" => {
+            let proto = data.get("user_settings_proto").and_then(Value::as_str);
             with_mut(|s| {
                 if let Some(obj) = data.get("user_settings").and_then(Value::as_object) {
                     s.settings = obj.clone();
                 }
-                if let Some(proto) = data.get("user_settings_proto").and_then(Value::as_str) {
-                    s.proto = Some(proto.to_owned());
-                }
+                s.proto = proto.map(str::to_owned);
             });
+            if proto.is_none() && cfg!(not(test)) {
+                load(3);
+            }
         }
         "USER_SETTINGS_UPDATE" => {
             if let Some(obj) = data.as_object() {
@@ -46,7 +51,7 @@ pub fn ingest(event: &str, data: &Value) {
                 });
             }
         }
-        "USER_SETTINGS_PROTO_UPDATE" => {
+        UPDATE => {
             let settings = data.get("settings").unwrap_or(data);
             if settings.get("type").and_then(Value::as_u64).is_some_and(|t| t != 1) {
                 return;
@@ -64,6 +69,37 @@ pub fn ingest(event: &str, data: &Value) {
         }
         _ => {}
     }
+}
+
+/// Asks Discord for the settings and hands them on as the update that a change on another device sends.
+fn load(tries: u32) {
+    const REQUEST: &str = r#"{"method":"GET","path":"/users/@me/settings-proto/1"}"#;
+    crate::api::rest::send(REQUEST, move |reply| {
+        let update = reply.map(|reply| loaded(reply.status, &reply.text));
+        match update {
+            Ok(Some(update)) => {
+                crate::api::state::ingest(UPDATE, &update.to_string());
+                crate::bridge::dispatch_event(UPDATE, update);
+            }
+            Err(_) if tries > 1 => {
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(5));
+                    load(tries - 1);
+                });
+            }
+            Ok(None) => crate::log("user settings: Discord did not send them"),
+            Err(error) => crate::log(&format!("user settings: {error}")),
+        }
+    });
+}
+
+fn loaded(status: u16, body: &str) -> Option<Value> {
+    if status != 200 {
+        return None;
+    }
+    let reply: Value = serde_json::from_str(body).ok()?;
+    let proto = reply["settings"].as_str()?;
+    Some(json!({ "settings": { "type": 1, "proto": proto }, "partial": false }))
 }
 
 pub fn apply_local_patch(patch: &Value) {
@@ -129,5 +165,19 @@ pub fn update_setting(group: &str, name: &str, value: &Value) -> Value {
 pub fn reset() {
     if let Ok(mut guard) = STATE.write() {
         *guard = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reply_with_the_settings_is_a_whole_update() {
+        let update = loaded(200, r#"{"settings":"WgoKCAoGb25saW5l"}"#).unwrap();
+        assert_eq!(update["settings"], json!({ "type": 1, "proto": "WgoKCAoGb25saW5l" }));
+        assert_eq!(update["partial"], false);
+        assert_eq!(loaded(401, r#"{"settings":"WgoKCAoGb25saW5l"}"#), None);
+        assert_eq!(loaded(200, "{}"), None);
     }
 }
