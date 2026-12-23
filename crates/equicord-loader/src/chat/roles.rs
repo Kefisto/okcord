@@ -12,7 +12,9 @@ use crate::api::gateway::{self, Owner};
 
 const MOST_MEMBERS: usize = 20_000;
 const ROLES_LAST: Duration = Duration::from_secs(30);
-const EVENTS: [&str; 9] = [
+const EVENTS: [&str; 11] = [
+    "READY_SUPPLEMENTAL",
+    "PASSIVE_UPDATE_V2",
     "MESSAGE_CREATE",
     "TYPING_START",
     "MESSAGE_REACTION_ADD",
@@ -33,6 +35,8 @@ struct Known {
     drawn: HashMap<(u64, u64), Option<[f32; 4]>>,
     members: HashMap<(u64, u64), Vec<u64>>,
     guilds: HashMap<u64, (Instant, HashMap<u64, Role>)>,
+    /// When the loader's copy of a guild was asked for its members and had none yet, None once it had.
+    copied: HashMap<u64, Option<Instant>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -81,6 +85,22 @@ impl Known {
                 self.guilds.remove(&guild);
                 self.drawn.retain(|&(of, _), _| of != guild);
             }
+            // Who is in a voice channel already, a list for each server in the order of the servers.
+            ("READY_SUPPLEMENTAL", _) => {
+                let guilds = data["guilds"].as_array().into_iter().flatten();
+                let lists = data["merged_members"].as_array().into_iter().flatten();
+                for (guild, members) in guilds.zip(lists) {
+                    let Some(guild) = id(&guild["id"]) else { continue };
+                    for member in members.as_array().into_iter().flatten() {
+                        self.member(guild, id(&member["user_id"]), member);
+                    }
+                }
+            }
+            ("PASSIVE_UPDATE_V2", Some(guild)) => {
+                for member in data["updated_members"].as_array().into_iter().flatten() {
+                    self.member(guild, id(&member["user_id"]), member);
+                }
+            }
             ("MESSAGE_CREATE", Some(guild)) => self.member(guild, id(&data["author"]["id"]), &data["member"]),
             ("GUILD_MEMBERS_CHUNK", Some(guild)) => {
                 for member in data["members"].as_array().into_iter().flatten() {
@@ -115,6 +135,26 @@ impl Known {
         }
         self.members
             .insert((guild, user), roles.iter().filter_map(id).collect());
+    }
+
+    fn look_up(&mut self, guild: u64, user: u64, load: impl FnOnce() -> Value) {
+        let of = (guild, user);
+        let asked = self
+            .copied
+            .get(&guild)
+            .is_some_and(|empty| empty.is_none_or(|at| at.elapsed() < ROLES_LAST));
+        if asked || self.members.contains_key(&of) || self.drawn.contains_key(&of) {
+            return;
+        }
+        let copy = load();
+        let members = copy["members"].as_array().map_or(&[][..], Vec::as_slice);
+        self.copied.insert(guild, members.is_empty().then(Instant::now));
+        for member in members {
+            let user = id(&member["user"]["id"]).or_else(|| id(&member["user_id"]));
+            if user.is_some_and(|user| !self.members.contains_key(&(guild, user))) {
+                self.member(guild, user, member);
+            }
+        }
     }
 
     fn color(&mut self, guild: u64, user: u64, load: impl FnOnce() -> Value) -> Option<[f32; 4]> {
@@ -175,19 +215,14 @@ pub(super) fn member_color(guild: u64, user: u64) -> Option<[f32; 4]> {
     })
 }
 
-/// Asks the loader's copy of the server for the roles of a member no event has named yet, once.
+/// Asks the loader's copy of the server for the roles of a member no event has named yet. The copy can be large and a
+/// voice channel full, so all members in it are taken at once.
 pub(super) fn look_up(guild: u64, user: u64) {
-    if with(|known| known.members.contains_key(&(guild, user)) || known.drawn.contains_key(&(guild, user))) {
-        return;
-    }
-    let found = crate::api::state::query("guild", &guild.to_string(), "");
-    let member = found["members"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|member| id(&member["user"]["id"]).or_else(|| id(&member["user_id"])) == Some(user));
-    let nobody = serde_json::json!({ "roles": [] });
-    with(|known| known.member(guild, Some(user), member.unwrap_or(&nobody)));
+    with(|known| {
+        known.look_up(guild, user, || {
+            crate::api::state::query("guild", &guild.to_string(), "")
+        })
+    });
 }
 
 /// The color of a role itself.
@@ -250,5 +285,34 @@ mod tests {
         );
         assert_eq!(known.members[&(5, 7)], [10]);
         assert!(known.members[&(5, 8)].is_empty());
+    }
+
+    #[test]
+    fn voice_users_are_known_from_the_start_and_the_copy_is_read_once() {
+        let mut known = Known::default();
+        known.learn(
+            "READY_SUPPLEMENTAL",
+            &json!({
+                "guilds": [{ "id": "4" }, { "id": "5" }],
+                "merged_members": [[], [{ "user_id": "7", "roles": ["10"] }]],
+            }),
+        );
+        known.learn(
+            "PASSIVE_UPDATE_V2",
+            &json!({ "guild_id": "5", "updated_members": [{ "user": { "id": "8" }, "roles": ["11"] }] }),
+        );
+        assert_eq!(known.members[&(5, 7)], [10]);
+        assert_eq!(known.members[&(5, 8)], [11]);
+        let mut reads = 0;
+        for user in [7, 1, 2, 3] {
+            known.look_up(5, user, || {
+                reads += 1;
+                json!({ "members": [{ "user_id": "7", "roles": [] }, { "user": { "id": "2" }, "roles": ["12"] }] })
+            });
+        }
+        assert_eq!(reads, 1);
+        assert_eq!(known.members[&(5, 7)], [10], "an event knows better than the copy");
+        assert_eq!(known.members[&(5, 2)], [12]);
+        assert!(!known.members.contains_key(&(5, 1)));
     }
 }
