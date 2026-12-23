@@ -150,6 +150,11 @@ pub(crate) unsafe fn remember(channel: u64, cx: usize) {
     }
 }
 
+/// The address Phoenix resolves to the file: the number of this run in hex, then the upload.
+fn address(session: u64, upload: u64) -> String {
+    format!("{ADDRESS}{session:x}/{upload}")
+}
+
 fn draft_uploads(args: &Value) -> Result<Value, String> {
     let channel = super::id(&args[0]).ok_or("draftUploads: argument 1 is not a Discord id")?;
     let waiting = WAITING.lock().unwrap_or_else(|error| error.into_inner());
@@ -166,7 +171,7 @@ fn draft_uploads(args: &Value) -> Result<Value, String> {
             json!({
                 "id": upload.id.to_string(),
                 "filename": upload.name,
-                "url": format!("{ADDRESS}{session}/{}", upload.id),
+                "url": address(session, upload.id),
                 "size": upload.path.and_then(|path| std::fs::metadata(path).ok()).map_or(0, |file| file.len()),
                 "width": upload.size.map(|[width, _]| width),
                 "height": upload.size.map(|[_, height]| height),
@@ -282,6 +287,7 @@ fn path(image: &Image, accessor: usize) -> Option<usize> {
 }
 
 /// The clone of a channel's uploads: under a lock it finds the channel, and leaves an empty list where there is none.
+/// Gives how far apart the client keeps them.
 fn is_clone(image: &Image, function: usize) -> Option<usize> {
     const LARGEST: usize = 0x400;
     const SMALLEST_UPLOAD: usize = 0x200;
@@ -320,6 +326,47 @@ fn is_clone(image: &Image, function: usize) -> Option<usize> {
         ControlFlow::Continue(())
     });
     stride.filter(|_| kind && empty == [true; 3] && !fourth)
+}
+
+/// How far apart the uploads in the cloned list are. The client keeps more behind each one than the clone copies.
+fn cloned_size(image: &Image, uploads: usize, kept: usize) -> Result<usize, String> {
+    let sizes: Vec<usize> = image
+        .callees(uploads, Callees::CALLS)
+        .into_iter()
+        .filter_map(|callee| {
+            let (start, end) = image.function_bounds(callee)?;
+            let (steps, mut copies) = (steps(image, callee), Vec::new());
+            flow::walk::<()>(image, start, end, |insn, state| {
+                if matches!(insn.op, Op::Call(_))
+                    && let Held::Constant(len) = state.argument(2)
+                {
+                    copies.push(len as usize);
+                }
+                ControlFlow::Continue(())
+            });
+            copies.retain(|len| steps.contains(len));
+            steps.contains(&kept).then_some(copies)
+        })
+        .flatten()
+        .collect();
+    match sizes[..] {
+        [one] if one <= kept => Ok(one),
+        _ => Err(format!("the size of a cloned upload is one of {sizes:x?}")),
+    }
+}
+
+/// What a function adds to its registers.
+fn steps(image: &Image, function: usize) -> Vec<usize> {
+    let Some((start, end)) = image.function_bounds(function) else {
+        return Vec::new();
+    };
+    ops::code(image, start, end)
+        .iter()
+        .filter_map(|insn| match insn.op {
+            Op::Add { imm, .. } => usize::try_from(imm).ok(),
+            _ => None,
+        })
+        .collect()
 }
 
 /// What Phoenix calls most with a list it just got, which only frees it.
@@ -417,16 +464,25 @@ fn locate(image: &Image) -> Result<Targets, String> {
         .collect();
     callees.sort_unstable();
     callees.dedup();
-    let (uploads, stride) = choose(callees, Survivors::One, |callee| {
+    let (uploads, kept) = choose(callees, Survivors::One, |callee| {
         is_clone(image, callee)
-            .map(|stride| (callee, stride))
+            .map(|kept| (callee, kept))
             .ok_or_else(|| "it clones no list".to_owned())
     })
     .named("uploads of a channel")?;
+    let stride = cloned_size(image, uploads, kept)?;
+    let drop = locate_drop(image, uploads)?;
+    if !image
+        .callees(drop, Callees::CALLS)
+        .into_iter()
+        .any(|callee| steps(image, callee).contains(&stride))
+    {
+        return Err(format!("what frees the uploads takes none of {stride:#x} bytes"));
+    }
     Ok(Targets {
         client: locate_client(image)?,
         uploads,
-        drop: locate_drop(image, uploads)?,
+        drop,
         session: locate_session(image)?,
         fields: fields(image, stride)?,
     })
@@ -485,6 +541,11 @@ mod tests {
                 pins.pin(name, Offset(offset));
             }
         }
+    }
+
+    #[test]
+    fn the_run_is_written_in_hex() {
+        assert_eq!(address(0x1f, 31), "https://upload.libdiscord.invalid/1f/31");
     }
 
     #[test]
