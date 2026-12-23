@@ -20,6 +20,7 @@ static RETRY: AtomicBool = AtomicBool::new(false);
 
 /// Whether the start before this one failed. The user's own plugins sit such a start out, so one of
 /// them can't be taken for a broken update or keep the settings page that removes it out of reach.
+#[cfg(not(test))]
 pub fn is_retry() -> bool {
     RETRY.load(Ordering::Relaxed)
 }
