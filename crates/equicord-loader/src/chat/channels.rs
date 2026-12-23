@@ -19,7 +19,7 @@ use crate::components::theme_engine::hsl_to_rgba_u32;
 use crate::patches::better_activities;
 use crate::patches::locate::functions_referencing;
 use crate::plugin_api::member_list_decorators::rows::with_tooltip;
-use crate::plugin_api::message_decorations;
+use crate::plugin_api::{extensions, message_decorations};
 use crate::plugins::natives;
 use crate::utils::arguments;
 use crate::utils::flow::{self, Holder};
@@ -33,6 +33,10 @@ const MOST_CHANNELS: usize = 1000;
 const MOST_LOOKS: usize = 20_000;
 const MOST_AVATARS: usize = 3;
 const ROW_HEIGHT: f32 = 34.0;
+const EDGE: f32 = 8.0;
+/// The list's own element is a little wider than the row it shows.
+const LIST_EDGE: f32 = 16.0;
+const BUTTONS: f32 = 62.0;
 const AVATAR: f32 = 16.0;
 const DOT: f32 = 5.0;
 const MARK: f32 = 16.0;
@@ -159,7 +163,7 @@ unsafe fn list_end(native: &better_activities::Targets, shown: &Shown) -> Option
         let mut end = native.styled(native.line(3.0), |style| {
             style.put(style.layout.position, 1u8);
             style.px::<1>(style.layout.inset, 0.0);
-            style.px::<1>(style.layout.inset + 8, 8.0);
+            style.px::<1>(style.layout.inset + 8, EDGE);
             style.px::<1>(style.layout.inset + 16, 0.0);
         });
         if let Some(typing) = &shown.typing {
@@ -276,16 +280,18 @@ fn end(g: &Gpui, shown: &Shown, channel: Option<u64>) -> Option<Div> {
     if typing.is_none() && icon.is_none() {
         return None;
     }
-    // Behind the buttons of a row in the list, and over the right end of a row that is wrapped whole.
-    let mut line = match channel {
-        Some(_) => part(g),
-        None => g.style(part(g), |style| {
-            style.put(style.layout.position, 1u8);
-            style.px::<1>(style.layout.inset, 0.0);
-            style.px::<1>(style.layout.inset + 8, 8.0);
-            style.px::<1>(style.layout.size + 8, ROW_HEIGHT);
-        }),
+    // The selected row of the list shows its buttons, so what is drawn goes in front of them.
+    let right = match channel {
+        Some(channel) if extensions::live_context().channel_id == channel => BUTTONS,
+        Some(_) => LIST_EDGE,
+        None => EDGE,
     };
+    let mut line = g.style(part(g), |style| {
+        style.put(style.layout.position, 1u8);
+        style.px::<1>(style.layout.inset, 0.0);
+        style.px::<1>(style.layout.inset + 8, right);
+        style.px::<1>(style.layout.size + 8, ROW_HEIGHT);
+    });
     if let Some(typing) = typing {
         let mut typers = part(g);
         for url in &typing.avatars {
