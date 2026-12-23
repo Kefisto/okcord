@@ -1,7 +1,8 @@
-// Opens a server's settings at the Roles page for a plugin. Phoenix has one function for that which takes the action
-// `guild_settings::OpenGuildSettings`, the workspace, the window and a context.
+// Opens a server's settings at the Roles page for a plugin. Phoenix has one function for that which takes the
+// workspace, the action `guild_settings::OpenGuildSettings`, the window and a context.
 
 use std::ffi::c_void;
+use std::ops::ControlFlow;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -15,7 +16,7 @@ use crate::patches::open_channel;
 use crate::plugins::natives;
 use crate::utils::arguments::forwards;
 use crate::utils::flow;
-use crate::utils::image::{Callees, Image};
+use crate::utils::image::Image;
 
 const NAME: &[u8] = b"guild_settings::OpenGuildSettings";
 const ID_SIZE: usize = 16;
@@ -146,10 +147,12 @@ fn reads_a_page(image: &Image, function: usize) -> bool {
     })
 }
 
-/// The function that looks the opener up and calls it.
+/// The opener Phoenix registers. What it keeps for itself looks the opener up and jumps to it, which says nothing about
+/// the arguments the opener takes.
 fn locate_open(image: &Image) -> Result<usize, String> {
     const LISTENER_COLUMN: u32 = 52;
     const CALLS: std::ops::Range<usize> = 3..6;
+    const OPENER: usize = 1;
     let id = action_id(image)?;
     // Phoenix listens for every action in a function of its own, which knows its action by this id.
     let listeners = image
@@ -166,50 +169,32 @@ fn locate_open(image: &Image) -> Result<usize, String> {
     if !reads_a_page(image, listener) {
         return Err("the settings action has another layout".to_owned());
     }
-    // What registers it looks the opener up first, to hand it to the listener.
-    let mut opens = Vec::new();
-    let registers = image
+    // What adds the listener to an element is handed to the app together with the opener.
+    let mut opens: Vec<usize> = image
         .pointer_refs(listener)
         .into_iter()
         .flat_map(|slot| CALLS.map(move |call| slot - call * 8))
         .flat_map(|vtable| image.lea_refs(vtable))
-        .filter_map(|site| image.function_start(site));
-    for registers in registers {
-        let Some(&lookup) = image.callees(registers, Callees::CALLS).first() else {
-            continue;
-        };
-        let lookup = behind_jump(image, lookup);
-        opens.extend(
-            image
-                .callers(lookup)
-                .into_iter()
-                .filter_map(|site| image.function_bounds(site))
-                .filter(|&(start, end)| start != registers && ends_in_the_opener(image, start, end))
-                .map(|(start, _)| start),
-        );
-    }
+        .filter_map(|site| image.function_start(site))
+        .flat_map(|adds| image.lea_refs(adds))
+        .filter_map(|site| image.function_start(site))
+        .flat_map(|registers| image.callers(registers))
+        .filter_map(|site| {
+            let (start, end) = image.function_bounds(site)?;
+            flow::walk(image, start, end, |insn, state| {
+                if insn.at < site {
+                    return ControlFlow::Continue(());
+                }
+                ControlFlow::Break(match state.argument(OPENER) {
+                    flow::Value::Address(open) => Some(open),
+                    _ => None,
+                })
+            })?
+        })
+        .collect();
     opens.sort_unstable();
     opens.dedup();
     only(&opens, "opener of the server settings")
-}
-
-/// The linker can put a lone jump in front of a function, which it keeps no bounds for.
-fn behind_jump(image: &Image, function: usize) -> usize {
-    const LONGEST: usize = 15;
-    x86_code(image, function, function + LONGEST)
-        .first()
-        .filter(|ins| ins.is_jmp_short_or_near())
-        .map_or(function, |ins| ins.near_branch_target() as usize)
-}
-
-/// Whether the function calls once and hands its own arguments on to what that returned.
-fn ends_in_the_opener(image: &Image, start: usize, end: usize) -> bool {
-    let code = x86_code(image, start, end);
-    let calls = code.iter().filter(|ins| ins.mnemonic() == Mnemonic::Call).count();
-    let jumps = code
-        .iter()
-        .any(|ins| ins.is_jmp_near_indirect() || ins.is_call_near_indirect());
-    jumps && calls <= 2 && end - start < 0x100
 }
 
 /// The number of the Roles page, from the function that names every page.
