@@ -34,6 +34,8 @@ pub mod embed_scripts;
 pub mod experiments;
 pub mod font_loader;
 pub mod force_owner_crown;
+#[cfg(target_arch = "x86_64")]
+pub mod friend_rows;
 pub mod gate;
 pub mod gateway;
 pub mod gif_paste;
@@ -81,6 +83,7 @@ pub mod pin_dms;
 pub mod plain_folder_icon;
 pub mod relaunch;
 pub mod repatch;
+pub mod role_dot_copy;
 pub mod spotify;
 pub mod streaming_codec_disabler;
 #[cfg(windows)]

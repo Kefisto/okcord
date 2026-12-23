@@ -5,7 +5,7 @@ import { refreshMemberListDecorators } from "@api/MemberListDecorators";
 import { ChannelStore, SelectedChannelStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
 import { openModal } from "@utils/modal";
-import { dmListHeads, setDmListLayout } from "@utils/native";
+import { dmListHeads, drawsDmHeaders, setDmListLayout } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const PinOrder = {
@@ -93,6 +93,10 @@ function dmSectionCollapsed(): boolean {
     return settings.store.canCollapseDmSection && settings.store.dmSectionCollapsed;
 }
 
+function hexColor({ color }: Category): string {
+    return `#${color.toString(16).padStart(6, "0")}`;
+}
+
 /** Hands Phoenix's DM list the pins, and the rows their headers. */
 function sync(): void {
     clearTimeout(refreshTimer);
@@ -102,7 +106,12 @@ function sync(): void {
         setDmListLayout?.(null);
     } else {
         setDmListLayout?.({
-            groups: categories.map(c => ({ channels: [...c.channels], collapsed: Boolean(c.collapsed) })),
+            groups: categories.map(c => ({
+                channels: [...c.channels],
+                collapsed: Boolean(c.collapsed),
+                ...drawsDmHeaders ? { name: c.name, color: hexColor(c) } : {},
+            })),
+            ...drawsDmHeaders ? { others: { name: "Direct Messages", closes: settings.store.canCollapseDmSection } } : {},
             custom: settings.store.pinOrder === PinOrder.Custom,
             othersCollapsed,
             selected: othersCollapsed || categories.some(c => c.collapsed) ? SelectedChannelStore.getChannelId() ?? null : null,
@@ -203,6 +212,18 @@ function resolveUserDmTarget(event: { channelId?: string; userId?: string; }): s
 function openCategoryModal(category: Category | null, channelId?: string): void {
     let name = category?.name ?? `Pin Category ${getCategories().length + 1}`;
     let color = category?.color ?? DEFAULT_COLOR;
+    // The rows of a category offer this too, but a closed or empty one has none.
+    const moves = (): Equicord.UiNode[] => {
+        const categories = getCategories();
+        const index = categories.findIndex(c => c.id === category?.id);
+        const button = (label: string, action: string): Equicord.UiNode =>
+            ({ type: "button", id: `pindms-${action}`, label, action, variant: "secondary", size: "small" });
+        const buttons = [
+            ...index > 0 ? [button("Move Up", "up")] : [],
+            ...index >= 0 && index < categories.length - 1 ? [button("Move Down", "down")] : [],
+        ];
+        return buttons.length ? [{ type: "row", gap: 8, children: buttons }] : [];
+    };
     const body = (): Equicord.UiNode => ({
         type: "stack",
         gap: 8,
@@ -211,6 +232,7 @@ function openCategoryModal(category: Category | null, channelId?: string): void 
             { type: "input", id: "pindms-name", value: name, action: "name" },
             { type: "heading", title: "Color" },
             { type: "color", id: "pindms-color", value: `#${color.toString(16).padStart(6, "0")}`, action: "color" },
+            ...moves(),
         ],
     });
     const footer = (): Equicord.CustomModalFooterButton[] => [
@@ -225,6 +247,7 @@ function openCategoryModal(category: Category | null, channelId?: string): void 
         onAction(action, value) {
             if (action === "name") name = value ?? "";
             else if (action === "color" && /^#?[0-9a-f]{6}$/i.test(value ?? "")) color = parseInt(value!.replace("#", ""), 16);
+            else if (category && (action === "up" || action === "down")) moveCategory(category.id, action === "up" ? -1 : 1);
             else if (action === "delete" && category) {
                 saveCategories(getCategories().filter(c => c.id !== category.id));
                 modal.close();
@@ -367,7 +390,7 @@ definePlugin({
     },
 
     renderMemberListDecorator({ type, channel }) {
-        if (type !== "dm" || !channel?.id) return null;
+        if (type !== "dm" || !channel?.id || drawsDmHeaders) return null;
         const categories = getCategories();
         const own = categories.find(c => c.channels.includes(channel.id));
         // Without the DM list hook the pins cannot move to the top, so they only get their mark.
@@ -389,7 +412,7 @@ definePlugin({
         }
         return {
             text: `${category.collapsed ? "\u25b8" : "\u25be"} ${category.name}`,
-            color: `#${category.color.toString(16).padStart(6, "0")}`,
+            color: hexColor(category),
             tooltip: category.collapsed ? `Expand ${category.name} (${category.channels.length})` : `Collapse ${category.name}`,
             onClick: () => updateCategory(category.id, { collapsed: !category.collapsed }),
         };
@@ -404,6 +427,17 @@ definePlugin({
         },
         MESSAGE_CREATE(message: { channel_id?: string; guild_id?: string; }) {
             if (message?.channel_id && !message.guild_id) refreshHeadersSoon(message.channel_id);
+        },
+        /** A click on a header Phoenix's list has a row for. The last one is for the DMs in no category. */
+        "equicord:dm-header"({ group, button }: { group: number; button: number; }) {
+            const category = getCategories()[group];
+            if (category) {
+                if (button === 2) openCategoryModal(category);
+                else updateCategory(category.id, { collapsed: !category.collapsed });
+            } else if (button === 0 && settings.store.canCollapseDmSection) {
+                settings.store.dmSectionCollapsed = !settings.store.dmSectionCollapsed;
+                sync();
+            }
         },
         "equicord:channel-select"() {
             if (dmSectionCollapsed() || getCategories().some(c => c.collapsed)) sync();

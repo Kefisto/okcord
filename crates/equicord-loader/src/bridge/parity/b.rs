@@ -392,7 +392,8 @@ fn pinned_dms_are_handed_to_the_list_and_taken_back_when_turned_off() {
     rig.builtin("PinDMs");
     rig.pump();
     let layout = calls("setDmListLayout").pop().expect("a layout")[0].clone();
-    assert_eq!(layout["groups"], json!([{ "channels": ["501"], "collapsed": true }]));
+    assert_eq!(layout["groups"][0]["channels"], json!(["501"]));
+    assert_eq!(layout["groups"][0]["collapsed"], true);
     rig.disable("PinDMs");
     assert_eq!(calls("setDmListLayout").pop().unwrap()[0], Value::Null);
     settings_model::put("plugins.PinDMs.userBasedCategoryList", json!({}));
@@ -432,4 +433,153 @@ fn mutual_groups_show_their_icon() {
     );
     rig.disable("MutualGroupDMs");
     crate::api::state::reset();
+}
+
+#[test]
+fn a_hidden_channel_is_dimmed_in_the_list_and_opens_a_lock_screen() {
+    const HIDDEN: &str = "900000000000000011";
+    const VOICE: &str = "900000000000000012";
+    let mut rig = Rig::new();
+    record!("setChannelLooks");
+    crate::api::state::reset();
+    settings_model::put("plugins.ShowHiddenChannels.channelStyle", json!(1));
+    settings_model::put("plugins.ShowHiddenChannels.showMode", json!(2));
+    rig.builtin("ShowHiddenChannels");
+    let denied = json!([{ "id": "77", "type": 0, "allow": "0", "deny": "1024" }]);
+    let ready = json!({
+        "user": { "id": ME, "username": "prism" },
+        "merged_members": [[{ "user_id": ME, "roles": [] }]],
+        "guilds": [{
+            "id": "77",
+            "owner_id": FRIEND,
+            "roles": [{ "id": "77", "permissions": "1049600" }, { "id": "88", "permissions": "0" }],
+            "channels": [
+                { "id": HIDDEN, "type": 0, "name": "staff", "topic": "About staff", "permission_overwrites": denied.clone() },
+                { "id": VOICE, "type": 2, "name": "No Access", "flags": 131072, "permission_overwrites": denied },
+            ],
+        }],
+    });
+    let Some(Verdict::Replace(ready)) = rig.before("READY", &ready.to_string()) else {
+        panic!("the channels stay hidden");
+    };
+    let channels = serde_json::from_str::<Value>(&ready).unwrap()["guilds"][0]["channels"].clone();
+    assert_eq!(channels[0]["name"], "staff");
+    let own = json!({ "id": ME, "type": 1, "allow": "0", "deny": "1048576" });
+    assert_eq!(
+        channels[1]["permission_overwrites"][1], own,
+        "Phoenix could try to join"
+    );
+    crate::api::state::ingest("READY", &ready);
+    rig.after("READY", &ready);
+    rig.engine.fire_all_timers();
+    let looks = calls("setChannelLooks").pop().expect("no looks")[0].clone();
+    let look = json!({ "dimmed": true, "icon": "icons/EyeSlash.svg", "tooltip": "Hidden Channel" });
+    assert_eq!(looks, json!({ HIDDEN: look.clone(), VOICE: look }));
+
+    let select = |rig: &mut Rig, channel: &str| {
+        let selected = json!({ "channelId": channel, "guildId": "77" }).to_string();
+        rig.after("equicord:channel-select", &selected);
+        rig.pump();
+        let opened = crate::components::plugin_modal::OPENED.lock().unwrap();
+        opened.last().expect("no lock screen").to_string()
+    };
+    let text = select(&mut rig, HIDDEN);
+    assert!(
+        text.contains("About staff") && text.contains("You don't have access to this text channel."),
+        "{text}"
+    );
+    let text = select(&mut rig, VOICE);
+    assert!(
+        text.contains("Discord hides its name") && text.contains("Nobody is connected"),
+        "{text}"
+    );
+    let staff = json!([{ "id": "88", "type": 0, "allow": "1024", "deny": "0" }, { "id": "77", "type": 0, "allow": "0", "deny": "1024" }]);
+    let updated = json!({ "id": HIDDEN, "guild_id": "77", "type": 0, "name": "staff", "permission_overwrites": staff });
+    rig.before("CHANNEL_UPDATE", &updated.to_string());
+    let member = json!({ "guild_id": "77", "user": { "id": ME }, "roles": ["88"] }).to_string();
+    crate::api::state::ingest("GUILD_MEMBER_UPDATE", &member);
+    rig.after("GUILD_MEMBER_UPDATE", &member);
+    rig.engine.fire_all_timers();
+    let looks = calls("setChannelLooks").pop().expect("no looks")[0].clone();
+    assert_eq!(
+        looks.as_object().unwrap().keys().collect::<Vec<_>>(),
+        [VOICE],
+        "a channel a new role opens still looks hidden"
+    );
+    settings_model::put("plugins.ShowHiddenChannels.channelStyle", json!(0));
+    settings_model::put("plugins.ShowHiddenChannels.showMode", json!(0));
+    rig.disable("ShowHiddenChannels");
+    assert_eq!(calls("setChannelLooks").pop().unwrap()[0], Value::Null);
+    crate::api::state::reset();
+}
+
+#[test]
+fn a_pin_category_is_closed_by_a_click_on_its_header_row() {
+    let mut rig = Rig::new();
+    record!("setDmListLayout", "drawsDmHeaders");
+    sign_in(&json!({
+        "user": { "id": ME },
+        "private_channels": [{ "id": "501", "type": 1, "recipient_ids": [FRIEND] }],
+    }));
+    let categories = json!({ ME: [
+        { "id": "c", "name": "Close", "color": 255, "channels": ["501"] },
+        { "id": "e", "name": "Empty", "color": 0, "channels": [] },
+    ] });
+    settings_model::put("plugins.PinDMs.userBasedCategoryList", categories);
+    rig.builtin("PinDMs");
+    rig.pump();
+    let layout = calls("setDmListLayout").pop().expect("a layout")[0].clone();
+    let group = json!({ "channels": ["501"], "collapsed": false, "name": "Close", "color": "#0000ff" });
+    assert_eq!(layout["groups"][0], group);
+    assert_eq!(layout["others"], json!({ "name": "Direct Messages", "closes": false }));
+    rig.after("equicord:dm-header", &json!({ "group": 0, "button": 0 }).to_string());
+    let layout = calls("setDmListLayout").pop().expect("a layout")[0].clone();
+    assert_eq!(layout["groups"][0]["collapsed"], true);
+    // The DMs in no category only close when the setting lets them.
+    rig.after("equicord:dm-header", &json!({ "group": 2, "button": 0 }).to_string());
+    assert!(calls("setDmListLayout").is_empty());
+    rig.after("equicord:dm-header", &json!({ "group": 1, "button": 2 }).to_string());
+    rig.pump();
+    let dialog = crate::components::plugin_modal::OPENED
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .to_string();
+    assert!(
+        dialog.contains("Move Up") && !dialog.contains("Move Down"),
+        "an empty category cannot be moved: {dialog}"
+    );
+    rig.disable("PinDMs");
+    settings_model::put("plugins.PinDMs.userBasedCategoryList", json!({}));
+    crate::api::state::reset();
+}
+
+#[test]
+fn friend_requests_show_when_they_came() {
+    let mut rig = Rig::new();
+    record!("setFriendDates");
+    settings_model::set("plugins.SortFriends.showDates", true);
+    rig.builtin("SortFriends");
+    let ready = json!({ "relationships": [
+        { "id": FRIEND, "type": 1 },
+        { "id": GROUP, "type": 3, "since": "2024-05-06T12:00:00Z" },
+    ] });
+    rig.after("READY", &ready.to_string());
+    assert_eq!(calls("setFriendDates").pop().unwrap()[0], json!({ GROUP: "5/6/2024" }));
+    rig.after("RELATIONSHIP_REMOVE", &json!({ "id": GROUP, "type": 3 }).to_string());
+    assert_eq!(calls("setFriendDates").pop().unwrap()[0], json!({}));
+    let befriended = json!({ "relationships": [{ "id": GROUP, "type": 1 }] }).to_string();
+    crate::api::state::ingest("READY", &befriended);
+    let request = json!({ "id": GROUP, "type": 3, "since": "2024-05-06T12:00:00Z" });
+    rig.after("RELATIONSHIP_ADD", &request.to_string());
+    assert_eq!(
+        calls("setFriendDates").pop().unwrap()[0],
+        json!({}),
+        "a friend has the date of an old request"
+    );
+    crate::api::state::reset();
+    settings_model::set("plugins.SortFriends.showDates", false);
+    rig.disable("SortFriends");
+    assert_eq!(calls("setFriendDates").pop().unwrap()[0], Value::Null);
 }

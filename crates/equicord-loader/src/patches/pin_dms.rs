@@ -1,17 +1,24 @@
 // PinDMs' order of the DM list. One function answers the channel ids the list shows, and every row, the unread jump
 // buttons and Alt+Up/Down read them by index, a row past the end draws nothing. The list only takes a new row count in
 // a forced sync, which Phoenix runs when its own DM data changes, so a new layout forces the next one.
+//
+// The header of a category is a row of its own. The list asks for one more id, and the row's builder is told to draw
+// an index past the end there, which leaves an empty row to put the header in. The list finds a row by its id, so a
+// header has a made up one there. Alt+Up/Down and what looks DMs up get the ids without them.
 // The two targets and the forced sync were found by PhoeCord (GPL-3.0-or-later), hooks/lists.rs and table/lists.rs.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::ffi::c_void;
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use iced_x86::{Mnemonic, OpKind};
 use serde_json::{Value as Json, json};
 
 use super::locate::{functions_referencing, x86_code};
+use crate::components::gpui::{self, Div, Gpui};
+use crate::components::plugin_modal::hex_to_hsla;
 use crate::plugins::natives;
 use crate::utils::arguments;
 use crate::utils::flow::{self, Holder, Value};
@@ -23,9 +30,14 @@ const IDS_MOST_BYTES: usize = 0x100;
 const SYNC_READS: usize = 3;
 const MOST_CHANNELS: usize = 4096;
 const KEPT_ANSWERS: usize = 8;
+const ROW_ARGUMENTS: usize = 7;
+const PAST_THE_END: usize = 1 << 40;
+const MOST_NAME: usize = 100;
 
 static IDS_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static SYNC_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static ROW_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static ROW: OnceLock<Row> = OnceLock::new();
 static FORCE_SYNC: AtomicU8 = AtomicU8::new(0);
 static LIST: Mutex<List> = Mutex::new(List::new());
 
@@ -33,6 +45,33 @@ static LIST: Mutex<List> = Mutex::new(List::new());
 struct Found {
     ids: usize,
     sync: usize,
+}
+
+/// The builder of a row, and what tells the rows of DMs from those above them.
+#[derive(Debug, Clone, PartialEq)]
+struct Row {
+    build: usize,
+    /// Where the builder's fifth argument has the number of buttons above the DMs, and whether there is one more.
+    buttons: usize,
+    another: usize,
+    /// The code that draws a row, and the one that counts the rows and finds them by their id.
+    draws: Vec<(usize, usize)>,
+    counts: Vec<(usize, usize)>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Title {
+    name: String,
+    color: Option<[f32; 4]>,
+}
+
+impl Title {
+    fn parse(value: &Json) -> Option<Title> {
+        Some(Title {
+            name: value["name"].as_str()?.chars().take(MOST_NAME).collect(),
+            color: value["color"].as_str().and_then(hex_to_hsla),
+        })
+    }
 }
 
 #[repr(C)]
@@ -46,6 +85,7 @@ struct Slice {
 struct Group {
     channels: Vec<u64>,
     collapsed: bool,
+    title: Option<Title>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -54,8 +94,30 @@ struct Layout {
     /// Pinned channels keep the order they are pinned in, instead of Phoenix's most recent first.
     custom: bool,
     others_collapsed: bool,
+    others: Option<Title>,
+    /// Whether a click on the header of the others does something.
+    others_close: bool,
     /// Stays in a collapsed group, as in Vencord.
     selected: u64,
+}
+
+/// What the ids are asked for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Use {
+    Channels,
+    Rows,
+    Keys,
+}
+
+/// The ids of one layout, alone and with one more for each header, whose group is known by its row.
+#[derive(Debug, Default, PartialEq)]
+struct Answer {
+    ids: Box<[u64]>,
+    /// A header has the id of a DM, so that a row drawn as one in between is still a DM.
+    rows: Box<[u64]>,
+    /// A header has an id of its own, which no channel has.
+    keys: Box<[u64]>,
+    headers: BTreeMap<usize, usize>,
 }
 
 struct List {
@@ -63,24 +125,32 @@ struct List {
     seen: Vec<u64>,
     stale: bool,
     // A caller may still read an earlier answer, so the last few stay alive.
-    answers: VecDeque<Box<[u64]>>,
+    answers: VecDeque<Answer>,
+}
+
+#[derive(Debug, PartialEq)]
+struct Header {
+    group: usize,
+    title: Title,
+    collapsed: bool,
+    closes: bool,
 }
 
 impl Layout {
-    fn shown(&self, members: Vec<u64>, collapsed: bool) -> Vec<u64> {
+    fn shown(&self, members: Vec<u64>, collapsed: bool, titled: bool) -> Vec<u64> {
         if !collapsed {
             return members;
         }
         members
             .into_iter()
             .enumerate()
-            .filter(|&(index, channel)| index == 0 || channel == self.selected)
+            .filter(|&(index, channel)| index == 0 && !titled || channel == self.selected)
             .map(|(_, channel)| channel)
             .collect()
     }
 
-    /// The rows of each group, then those of the channels in none. A collapsed one keeps its first row, which carries
-    /// its header.
+    /// The rows of each group, then those of the channels in none. A collapsed one without a header of its own keeps
+    /// its first row, which carries it.
     fn sections(&self, ids: &[u64]) -> Vec<Vec<u64>> {
         let listed: HashSet<u64> = ids.iter().copied().collect();
         let mut placed = HashSet::new();
@@ -95,12 +165,46 @@ impl Layout {
                     .copied()
                     .filter(|id| own.contains(id) && listed.contains(id) && placed.insert(*id))
                     .collect();
-                self.shown(members, group.collapsed)
+                self.shown(members, group.collapsed, group.title.is_some())
             })
             .collect();
         let others = ids.iter().copied().filter(|id| placed.insert(*id)).collect();
-        sections.push(self.shown(others, self.others_collapsed));
+        sections.push(self.shown(others, self.others_collapsed, self.others.is_some()));
         sections
+    }
+
+    fn header(&self, group: usize) -> Option<Header> {
+        let (title, collapsed, closes) = match self.groups.get(group) {
+            Some(group) => (&group.title, group.collapsed, true),
+            None => (&self.others, self.others_collapsed, self.others_close),
+        };
+        Some(Header {
+            group,
+            title: title.clone()?,
+            collapsed,
+            closes,
+        })
+    }
+
+    fn lay_out(&self, ids: &[u64]) -> Answer {
+        let sections = self.sections(ids);
+        let (mut rows, mut headers) = (Vec::with_capacity(ids.len()), BTreeMap::new());
+        let mut keys = Vec::with_capacity(ids.len());
+        for (group, section) in sections.iter().enumerate() {
+            if let (Some(_), Some(&id)) = (self.header(group), section.first().or(ids.first())) {
+                headers.insert(rows.len(), group);
+                rows.push(id);
+                keys.push(group as u64 + 1);
+            }
+            rows.extend(section);
+            keys.extend(section);
+        }
+        Answer {
+            ids: sections.concat().into_boxed_slice(),
+            rows: rows.into_boxed_slice(),
+            keys: keys.into_boxed_slice(),
+            headers,
+        }
     }
 }
 
@@ -115,17 +219,26 @@ impl List {
     }
 
     /// The slice to hand out for Phoenix's `ids`, none to leave them alone.
-    fn answer(&mut self, ids: &[u64]) -> Option<&[u64]> {
+    fn answer(&mut self, ids: &[u64], used: Use) -> Option<&[u64]> {
         let layout = self.layout.as_ref()?;
         if self.stale || self.seen != ids {
             self.seen = ids.to_vec();
             self.stale = false;
-            self.answers.push_back(layout.sections(ids).concat().into_boxed_slice());
+            self.answers.push_back(layout.lay_out(ids));
             while self.answers.len() > KEPT_ANSWERS {
                 self.answers.pop_front();
             }
         }
-        self.answers.back().map(|answer| &answer[..])
+        self.answers.back().map(|answer| match used {
+            Use::Channels => &answer.ids[..],
+            Use::Rows => &answer.rows[..],
+            Use::Keys => &answer.keys[..],
+        })
+    }
+
+    fn header_at(&self, row: usize) -> Option<Header> {
+        let &group = self.answers.back()?.headers.get(&row)?;
+        self.layout.as_ref()?.header(group)
     }
 
     fn heads(&self) -> Vec<Option<u64>> {
@@ -274,7 +387,167 @@ fn locate(image: &Image) -> Result<Found, String> {
     })
 }
 
-extern "C" fn answered(slice: *mut Slice) {
+/// The builder of the rows, which reads the buttons above the DMs before anything else.
+fn locate_row(image: &Image, found: Found) -> Result<Row, String> {
+    let builders: Vec<usize> = functions_referencing(image, b"dm-item")
+        .into_iter()
+        .filter(|&at| functions_referencing(image, b"dm-top-item").contains(&at))
+        .collect();
+    let [build] = builders[..] else {
+        return Err(format!("row builder not unique ({} matches)", builders.len()));
+    };
+    let (start, end) = image.function_bounds(build).ok_or("row builder has no bounds")?;
+    let mut loads = Vec::new();
+    let compared = flow::walk(image, start, end, |insn, state| {
+        match insn.op {
+            Op::Load { mem, size, .. } => {
+                if let Value::Offset {
+                    from: Holder::Argument(4),
+                    offset,
+                } = state.address(mem, 0)
+                {
+                    loads.push((size, offset as usize));
+                }
+            }
+            Op::Compare {
+                lhs: Operand::Reg(lhs),
+                rhs: Operand::Reg(_),
+            } if state.value(lhs) == Value::Argument(3) => return ControlFlow::Break(()),
+            Op::Call(_) => return ControlFlow::Break(()),
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    });
+    let (Some(()), [(8, buttons), (1, another)]) = (compared, &loads[..]) else {
+        return Err(format!("buttons above the DMs unclear ({loads:x?})"));
+    };
+    arguments::forwards(image, build, ROW_ARGUMENTS).map_err(|refusal| refusal.describe("DM row builder"))?;
+    let sites = image.callers(found.ids);
+    let drawn = image.callees(build, Callees::CALLS);
+    let stepped = image.callees(found.sync, Callees::CALLS);
+    let (mut draws, mut counts) = (BTreeSet::new(), BTreeSet::new());
+    for &site in &sites {
+        let Some((reader, end)) = image.function_bounds(site) else {
+            continue;
+        };
+        if reader == build || drawn.contains(&reader) {
+            draws.insert((reader, end));
+        } else if stepped.contains(&reader) {
+            // The sync asks a last time to tell the analytics about the first DMs, which are not to have headers.
+            let last = sites.iter().copied().filter(|site| (reader..end).contains(site)).max();
+            counts.insert((reader, last.unwrap_or(end)));
+            let scrolls = image.callees(reader, Callees::CALLS);
+            counts.extend(
+                sites
+                    .iter()
+                    .filter_map(|&site| image.function_bounds(site))
+                    .filter(|&(callee, _)| callee != reader && scrolls.contains(&callee)),
+            );
+        }
+    }
+    Ok(Row {
+        build,
+        buttons: *buttons,
+        another: *another,
+        draws: draws.into_iter().collect(),
+        counts: counts.into_iter().collect(),
+    })
+}
+
+fn draw_header(g: &Gpui, header: &Header) -> Div {
+    const DEFAULT: [f32; 4] = [0.6, 0.06, 0.65, 1.0];
+    let color = header.title.color.unwrap_or(DEFAULT);
+    let mut line = g.style(g.flex(g.div()), |style| {
+        style.put(style.layout.position, 1u8);
+        style.px::<4>(style.layout.inset, 0.0);
+        style.px::<1>(style.layout.padding + 8, 8.0);
+        style.px::<1>(style.layout.padding + 24, 16.0);
+        style.put(style.layout.align_items, 4u8);
+        style.px::<2>(style.layout.gap, 4.0);
+    });
+    line = g.child(line, g.text(&header.title.name, 14.0, 600.0, color));
+    let group = header.group.to_string();
+    if header.closes {
+        let arrow = if header.collapsed { "\u{25b8}" } else { "\u{25be}" };
+        line = g.child(line, g.text(arrow, 14.0, 600.0, color));
+        line = g.attach_left_click_owned(line, &group, |group: &str, _: *mut c_void| clicked(group, 0));
+    }
+    g.attach_right_click_owned(line, &group, |group: &str, _: *mut c_void| clicked(group, 2))
+}
+
+fn clicked(group: &str, button: u8) {
+    if let Ok(group) = group.parse::<usize>() {
+        crate::bridge::dispatch_event("equicord:dm-header", json!({ "group": group, "button": button }));
+    }
+}
+
+/// # Safety
+///
+/// `buttons` is the builder's fifth argument.
+unsafe fn header_at(index: usize, buttons: *const u8) -> Option<Header> {
+    let row = ROW.get()?;
+    if buttons.is_null() || !gpui::is_ready() {
+        return None;
+    }
+    // SAFETY: the locator saw the builder read these before it compares the index with them.
+    let above =
+        unsafe { buttons.add(row.buttons).cast::<usize>().read() + usize::from(buttons.add(row.another).read()) + 1 };
+    LIST.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .header_at(index.checked_sub(above)?)
+}
+
+type Build =
+    extern "C-unwind" fn(*mut [u64; 4], usize, usize, usize, *const u8, usize, *const *mut c_void) -> *mut [u64; 4];
+
+extern "C-unwind" fn build_row(
+    out: *mut [u64; 4],
+    state: usize,
+    list: usize,
+    index: usize,
+    buttons: *const u8,
+    a: usize,
+    context: *const *mut c_void,
+) -> *mut [u64; 4] {
+    // SAFETY: Phoenix's own argument, alive for the call.
+    let header = std::panic::catch_unwind(|| unsafe { header_at(index, buttons) }).unwrap_or_default();
+    // SAFETY: set before the entry is patched.
+    let original: Build = unsafe { std::mem::transmute(ROW_TRAMP.load(Ordering::Acquire)) };
+    let Some(header) = header else {
+        return original(out, state, list, index, buttons, a, context);
+    };
+    let built = original(out, state, list, PAST_THE_END, buttons, a, context);
+    let _ = std::panic::catch_unwind(|| {
+        // SAFETY: Phoenix just built the row into `out`, which gets a div that has it.
+        unsafe {
+            if out.is_null() || (*out)[0] == 0 || context.is_null() {
+                return;
+            }
+            gpui::render_with_app(context.read(), || {
+                let g = Gpui;
+                let row = g.style(g.div(), |style| {
+                    style.put(style.layout.position, 0u8);
+                    style.width(1.0);
+                });
+                let row = g.push_any(row, out.read());
+                g.into_any(g.child(row, draw_header(&g, &header)), out.cast());
+            });
+        }
+    });
+    built
+}
+
+/// What the code that asks from here does with the ids.
+fn used_at(caller: usize) -> Use {
+    let within = |ranges: &[(usize, usize)]| ranges.iter().any(|&(start, end)| (start..end).contains(&caller));
+    match ROW.get() {
+        Some(row) if within(&row.draws) => Use::Rows,
+        Some(row) if within(&row.counts) => Use::Keys,
+        _ => Use::Channels,
+    }
+}
+
+extern "C" fn answered(slice: *mut Slice, caller: usize) {
     let _ = std::panic::catch_unwind(|| {
         // SAFETY: the ids function's own answer, which stays alive while its caller reads it.
         let ids = unsafe {
@@ -285,7 +558,7 @@ extern "C" fn answered(slice: *mut Slice) {
             std::slice::from_raw_parts(pointer as *const u64, length)
         };
         let mut list = LIST.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(answer) = list.answer(ids) {
+        if let Some(answer) = list.answer(ids, used_at(caller)) {
             // SAFETY: as above, and the answer outlives the next few calls.
             unsafe {
                 slice.write(Slice {
@@ -303,7 +576,7 @@ extern "C-unwind" fn ids_detour(state: usize, app: usize) -> Slice {
     let original: extern "C-unwind" fn(usize, usize) -> Slice =
         unsafe { std::mem::transmute(IDS_TRAMP.load(Ordering::Acquire)) };
     let mut slice = original(state, app);
-    answered(&mut slice);
+    answered(&mut slice, 0);
     slice
 }
 
@@ -327,6 +600,7 @@ core::arch::global_asm!(
     "    mov [rsp + 0x20], rax",
     "    mov [rsp + 0x28], rdx",
     "    lea rcx, [rsp + 0x20]",
+    "    mov rdx, [rsp + 0x38]",
     "    call {answered}",
     "    mov rax, [rsp + 0x20]",
     "    mov rdx, [rsp + 0x28]",
@@ -396,11 +670,14 @@ fn parse(layout: &Json) -> Result<Option<Layout>, String> {
                 Ok(Group {
                     channels: channels.iter().map(channel).collect::<Result<_, _>>()?,
                     collapsed: group["collapsed"].as_bool().unwrap_or(false),
+                    title: Title::parse(group),
                 })
             })
             .collect::<Result<_, String>>()?,
         custom: layout["custom"].as_bool().unwrap_or(false),
         others_collapsed: layout["othersCollapsed"].as_bool().unwrap_or(false),
+        others: Title::parse(&layout["others"]),
+        others_close: layout["others"]["closes"] == true,
         selected: channel(&layout["selected"]).unwrap_or(0),
     }))
 }
@@ -449,13 +726,34 @@ pub fn install(image: &Image) -> String {
             natives::register("setDmListLayout", set_layout);
             natives::register("dmListHeads", heads);
             format!(
-                "PinDMs: hooked the DM list ids at {:#x}, its sync step at {:#x}",
+                "PinDMs: hooked the DM list ids at {:#x}, its sync step at {:#x}, {}",
                 found.ids - image.base,
-                found.sync - image.base
+                found.sync - image.base,
+                install_headers(image, found),
             )
         }
         Err((_, err)) => format!("PinDMs: hook failed: {err}"),
     }
+}
+
+// Only the entry for Windows says who asks for the ids.
+fn install_headers(image: &Image, found: Found) -> String {
+    if !cfg!(windows) {
+        return "headers in the first rows".to_owned();
+    }
+    let row = match locate_row(image, found) {
+        Ok(row) => row,
+        Err(error) => return format!("header rows off ({error})"),
+    };
+    // SAFETY: the builder writes an `AnyElement` to its hidden first argument, and the detour forwards all it takes.
+    match unsafe { Hook::install(row.build, build_row as *const () as usize, &ROW_TRAMP) } {
+        Ok(hook) => std::mem::forget(hook),
+        Err(error) => return format!("header rows off ({error})"),
+    }
+    let at = row.build - image.base;
+    let _ = ROW.set(row);
+    natives::register("drawsDmHeaders", |_| Ok(Json::Bool(true)));
+    format!("header rows at {at:#x}")
 }
 
 #[cfg(test)]
@@ -468,14 +766,18 @@ mod tests {
                 Group {
                     channels: vec![30, 10, 99],
                     collapsed,
+                    title: None,
                 },
                 Group {
                     channels: vec![40],
                     collapsed: false,
+                    title: None,
                 },
             ],
             custom,
             others_collapsed: false,
+            others: None,
+            others_close: false,
             selected,
         }
     }
@@ -500,21 +802,55 @@ mod tests {
     }
 
     #[test]
+    fn a_header_has_a_row_of_its_own_that_only_the_list_sees() {
+        let title = |name: &str| {
+            Some(Title {
+                name: name.to_owned(),
+                color: None,
+            })
+        };
+        let ids = [10, 20, 30, 40, 50];
+        let mut titled = layout(true, false, 0);
+        titled.groups[0].title = title("Close");
+        titled.groups[1].title = title("Work");
+        titled.others = title("Direct Messages");
+        let mut list = List::new();
+        list.layout = Some(titled);
+        list.stale = true;
+        assert_eq!(list.answer(&ids, Use::Channels).unwrap(), [40, 20, 50]);
+        assert_eq!(list.answer(&ids, Use::Rows).unwrap(), [10, 40, 40, 20, 20, 50]);
+        assert_eq!(list.answer(&ids, Use::Keys).unwrap(), [1, 2, 40, 3, 20, 50]);
+        let headers: Vec<_> = (0..6)
+            .map(|row| list.header_at(row).map(|header| header.title.name))
+            .collect();
+        assert_eq!(
+            headers.iter().flatten().collect::<Vec<_>>(),
+            ["Close", "Work", "Direct Messages"]
+        );
+        assert_eq!(
+            (headers[0].is_some(), headers[1].is_some(), headers[3].is_some()),
+            (true, true, true)
+        );
+        assert!(!list.header_at(3).unwrap().closes);
+        assert!(list.answer(&[], Use::Rows).unwrap().is_empty());
+    }
+
+    #[test]
     fn an_answer_is_reused_until_the_list_or_the_layout_changes() {
         let mut list = List::new();
-        assert_eq!(list.answer(&[1, 2]), None);
+        assert_eq!(list.answer(&[1, 2], Use::Rows), None);
         list.layout = Some(layout(false, false, 0));
         list.stale = true;
-        let first = list.answer(&[20, 40]).unwrap().as_ptr();
-        assert_eq!(list.answer(&[20, 40]).unwrap(), [40, 20]);
+        let first = list.answer(&[20, 40], Use::Rows).unwrap().as_ptr();
+        assert_eq!(list.answer(&[20, 40], Use::Rows).unwrap(), [40, 20]);
         assert_eq!(list.answers.len(), 1);
         for id in 0..KEPT_ANSWERS as u64 - 1 {
-            list.answer(&[id, 40]);
+            list.answer(&[id, 40], Use::Rows);
         }
-        assert!(list.answers.iter().any(|answer| answer.as_ptr() == first));
+        assert!(list.answers.iter().any(|answer| answer.rows.as_ptr() == first));
         assert_eq!(list.heads(), [None, Some(40), Some(6)]);
         list.layout = None;
-        assert_eq!(list.answer(&[20, 40]), None);
+        assert_eq!(list.answer(&[20, 40], Use::Rows), None);
     }
 
     #[test]
@@ -556,6 +892,15 @@ mod tests {
             let mut pins = Pins::open(&image, "pin_dms");
             pins.pin("ids", Address(found.ids - image.base));
             pins.pin("sync", Address(found.sync - image.base));
+            if variable == "EQUICORD_TEST_PE" {
+                let row = locate_row(&image, found).unwrap_or_else(|error| panic!("{variable}: {error}"));
+                pins.pin("row", Address(row.build - image.base));
+                assert_eq!((row.buttons, row.another), (0x10, 0x18));
+                assert_eq!((row.draws.len(), row.counts.len()), (2, 2), "{row:x?}");
+                let sites = image.callers(found.ids);
+                let counted = |site: &usize| row.counts.iter().any(|&(start, end)| (start..end).contains(site));
+                assert_eq!(sites.iter().filter(|site| counted(site)).count(), 5, "{row:x?}");
+            }
         }
     }
 }

@@ -1,6 +1,6 @@
 import { definePluginSettings } from "@api/Settings";
 import { Devs } from "@utils/constants";
-import { setColoredNamesWithDots } from "@utils/native";
+import { setColoredNamesWithDots, setRoleDotCopy } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -13,10 +13,14 @@ const settings = definePluginSettings({
     copyRoleColorInProfilePopout: {
         type: OptionType.BOOLEAN,
         description: "Allow click on role dot in profile popout to copy role color",
-        restartNeeded: true,
         default: false,
+        onChange: copyColors,
     },
 });
+
+function copyColors(): void {
+    setRoleDotCopy?.({ dots: true, profiles: settings.store.copyRoleColorInProfilePopout });
+}
 
 definePlugin({
     name: "BetterRoleDot",
@@ -28,9 +32,11 @@ definePlugin({
 
     start() {
         setColoredNamesWithDots?.(settings.store.bothStyles);
+        copyColors();
     },
 
     stop() {
         setColoredNamesWithDots?.(false);
+        setRoleDotCopy?.({ dots: false, profiles: false });
     },
 });

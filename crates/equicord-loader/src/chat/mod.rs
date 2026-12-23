@@ -22,12 +22,14 @@ mod stickers;
 mod super_reactions;
 mod typing;
 pub(crate) mod uploads;
+mod voice_names;
 
 use serde_json::Value;
 
 use crate::utils::image::{Image, Slots};
 use crate::utils::ops::Target;
 
+pub(crate) use roles::role_color;
 pub(crate) use row::{enter_row, leave_row};
 
 fn id(value: &Value) -> Option<u64> {
@@ -87,6 +89,7 @@ pub fn install(image: &Image) -> Vec<String> {
     vec![
         report("message fields", row::install(image)),
         report("name colors", names::install(image)),
+        report("voice user names", voice_names::install(image)),
         report("mention colors", mentions::install(image)),
         report("mention avatars", mention_avatars::install(image)),
         report("emoji suggestions", emojis::install(image)),

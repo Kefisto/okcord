@@ -95,6 +95,8 @@ struct Irc {
 pub(super) struct Roles {
     pub mentions: bool,
     pub headers: bool,
+    /// Names under voice channels.
+    pub voice: bool,
     /// How many percent of it the text of a message has.
     pub text: u8,
 }
@@ -103,6 +105,7 @@ impl Roles {
     const NONE: Roles = Roles {
         mentions: false,
         headers: false,
+        voice: false,
         text: 0,
     };
 }
@@ -230,6 +233,10 @@ pub(crate) fn text_tint() -> Option<TextTint> {
         rgb: [r, g, b],
         percent,
     })
+}
+
+pub(super) fn colors_voice_users() -> bool {
+    rules(|rules| rules.roles.voice)
 }
 
 pub(super) fn shows_mentions() -> bool {
@@ -426,6 +433,7 @@ pub(super) fn install(image: &Image) -> Result<String, String> {
         let shown = Roles {
             mentions: on("chatMentions"),
             headers: on("memberList"),
+            voice: on("voiceUsers"),
             text: args[0]["messageText"]
                 .as_u64()
                 .map_or(0, |percent| percent.min(100) as u8),

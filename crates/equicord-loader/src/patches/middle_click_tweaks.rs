@@ -424,6 +424,7 @@ extern "Rust" fn dispatch_event_detour<const KEYBOARD_ONLY: bool>(
     // SAFETY: set before the entry is patched.
     let original: DispatchEvent = unsafe { std::mem::transmute(DISPATCH_EVENT_TRAMP.load(Ordering::Acquire)) };
     crate::plugin_api::open_profile::run_pending(window, cx);
+    crate::plugin_api::open_guild_settings::run_pending(window, cx);
     // SAFETY: the validated dispatch entry receives a PlatformInput with its discriminant at zero.
     let kind = unsafe { event.cast::<u32>().read() };
     if matches!(kind, MOUSE_DOWN | MOUSE_UP | MOUSE_MOVE) {

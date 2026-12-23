@@ -7,7 +7,7 @@ import { getUserSetting } from "@api/UserSettings";
 import { copyToClipboard } from "@utils/clipboard";
 import { Devs, PermissionsBits } from "@utils/constants";
 import { openModal } from "@utils/modal";
-import { openExternal } from "@utils/native";
+import { openExternal, openRoleSettings } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const settings = definePluginSettings({
@@ -110,10 +110,10 @@ definePlugin({
                 label: "Edit Role",
                 render(context) {
                     const target = roleTarget(context);
-                    if (!target || !PermissionStore.can(PermissionsBits.MANAGE_ROLES, target.guild)) return null;
+                    if (!openRoleSettings || !target || !PermissionStore.can(PermissionsBits.MANAGE_ROLES, target.guild)) return null;
                     return {
                         onClick() {
-                            openExternal?.(`discord://-/guilds/${target.guildId}/roles/${target.role.id}`);
+                            openRoleSettings?.(target.guildId);
                         },
                     };
                 },

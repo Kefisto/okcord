@@ -141,7 +141,7 @@ pub(super) fn x86_body(image: &Image, func: usize) -> Option<((usize, usize), Ve
     Some(((start, end), x86_code(image, start, end)))
 }
 
-pub(super) fn x86_has_immediate(ins: &Instruction, value: u64) -> bool {
+pub(crate) fn x86_has_immediate(ins: &Instruction, value: u64) -> bool {
     (0..ins.op_count()).any(|op| {
         matches!(
             ins.op_kind(op),

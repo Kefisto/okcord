@@ -1991,6 +1991,28 @@ pub fn check(
     compare(read(code, start, abi, probe)?, forwarded, abi)
 }
 
+/// How many arguments the start of a function takes out of their registers, which `forwards` does not count. A detour
+/// that passes on fewer hands it garbage. One that only goes on to the first call is not seen.
+#[cfg(test)]
+pub fn read_from_registers(image: &Image, target: usize) -> usize {
+    use crate::utils::ops::{self, Op};
+    let registers = crate::utils::flow::argument_registers(abi(image).unwrap());
+    let (start, end) = image.function_bounds(target).unwrap();
+    let (mut written, mut read) = (0, 0);
+    for insn in ops::code(image, start, end)
+        .iter()
+        .take_while(|insn| !matches!(insn.op, Op::Call(_)))
+    {
+        for (index, register) in registers.iter().enumerate() {
+            if insn.reads & !written & register.bit() != 0 {
+                read = read.max(index + 1);
+            }
+        }
+        written |= insn.writes;
+    }
+    read
+}
+
 // Up to the ABI's register count this only proves the target reads no stack argument.
 pub fn forwards(image: &Image, target: usize, forwarded: usize) -> Result<(), Refusal> {
     let abi = abi(image)?;

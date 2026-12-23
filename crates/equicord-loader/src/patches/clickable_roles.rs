@@ -18,6 +18,8 @@ const MESSAGE_TYPES: [&[u8]; 2] = [
     b"discord_desktop_profile_view::roles::RolesMsg",
     b"discord_desktop_channel_members_view::dom_list::Msg",
 ];
+/// What the click of a decoration starts with when it copies the rest.
+const COPIES: &str = "copy:";
 const MAX_VISIBLE_MEMBERS: usize = 20;
 const CACHE_TTL: Duration = Duration::from_secs(60);
 
@@ -225,12 +227,17 @@ extern "C-unwind" fn pill_detour(a: usize, b: usize, role: *const u64, d: usize,
     let original: extern "C-unwind" fn(usize, usize, *const u64, usize, usize, usize) -> usize =
         unsafe { std::mem::transmute(PILL_TRAMP.load(Ordering::Acquire)) };
     let mut node = original(a, b, role, d, e, f);
-    if settings_model::get_or("plugins.ClickableRoles.enabled", false) && node != 0 && !role.is_null() {
+    let opens = settings_model::get_or("plugins.ClickableRoles.enabled", false);
+    if (opens || super::role_dot_copy::copies_in_profiles()) && node != 0 && !role.is_null() {
         let guild = crate::plugin_api::extensions::live_context().guild_id;
         // SAFETY: the pill builder formats "role-{}" from the role it borrows, whose id comes first.
         let role = unsafe { role.read() };
         if crate::plugin_api::extensions::is_snowflake(guild) && crate::plugin_api::extensions::is_snowflake(role) {
-            make_clickable(&mut node, &MESSAGE, || [guild as usize, role as usize]);
+            if opens {
+                make_clickable(&mut node, &MESSAGE, || [guild as usize, role as usize]);
+            } else if let Some(color) = super::role_dot_copy::in_profile(guild, role) {
+                make_decoration_clickable(&mut node, &format!("{COPIES}{color}"));
+            }
         }
     }
     node
@@ -292,7 +299,10 @@ fn takes(message: *const [usize; 2]) -> bool {
     // SAFETY: both come from the string `make_decoration_clickable` leaked, which lives until Phoenix drops the Rc
     // that hands it here.
     let click = unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(click as *const u8, len as usize)) };
-    crate::plugin_api::member_list_decorators::clicked(click);
+    match click.strip_prefix(COPIES) {
+        Some(color) => super::role_dot_copy::copy(color),
+        None => crate::plugin_api::member_list_decorators::clicked(click),
+    }
     true
 }
 

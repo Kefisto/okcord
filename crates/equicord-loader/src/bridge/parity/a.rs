@@ -379,6 +379,7 @@ fn a_channel_row_shows_who_types_unless_it_is_muted() {
     let shown = rig.last_call("TypingIndicator", "setChannelTyping");
     assert_eq!(shown[1], CHANNEL);
     assert!(shown[2]["avatars"][0].as_str().unwrap().contains(OTHER), "{shown}");
+    assert_eq!(shown[2]["tooltip"], "nobody is typing...");
     let muted = json!({ "guild_id": GUILD, "channel_overrides": [{ "channel_id": CHANNEL, "muted": true }] });
     rig.after("USER_GUILD_SETTINGS_UPDATE", &muted.to_string());
     assert_eq!(rig.last_call("TypingIndicator", "setChannelTyping")[2], Value::Null);
@@ -507,7 +508,7 @@ fn role_colors_reach_only_the_places_that_are_on() {
     rig.with_natives("RoleColorEverywhere", "setRoleColors");
     assert_eq!(
         rig.last_call("RoleColorEverywhere", "setRoleColors")[1],
-        json!({ "chatMentions": true, "memberList": true, "messageText": 30 })
+        json!({ "chatMentions": true, "memberList": true, "voiceUsers": true, "messageText": 30 })
     );
     settings_model::set("plugins.RoleColorEverywhere.colorChatMessages", false);
 }

@@ -828,15 +828,22 @@ declare namespace Equicord {
         /** Opens a user's full profile, with their server profile when a server is given. It opens on the next mouse or key
          * event in Phoenix's main window, so right after the click that asked for it. x86-64 only. */
         openUserProfile?(userId: string, guildId?: string | null): boolean;
+        /** Opens a server's settings at the Roles page, like openUserProfile on the next event. x86-64 only. */
+        openRoleSettings?(guildId: string): boolean;
         /** Shows the DMs of each group at the top of the DM list, in order, and the others after them. A collapsed group
          * keeps its first DM and the selected one. Null gives the list back to Phoenix. x86-64 only. */
         setDmListLayout?(layout: {
-            groups: { channels: string[]; collapsed?: boolean; }[];
+            /** One with a name has a header in a row of its own where drawsDmHeaders is there, and then keeps no first DM. A
+             * click on it comes back as "equicord:dm-header" with { group, button }, 0 for the left and 2 for the right. */
+            groups: { channels: string[]; collapsed?: boolean; name?: string; color?: string; }[];
+            others?: { name: string; color?: string; closes?: boolean; };
             /** Keep the order of channels in a group, not Phoenix's most recent first. */
             custom?: boolean;
             othersCollapsed?: boolean;
             selected?: string | null;
         } | null): void;
+        /** There when a named group of setDmListLayout gets a header row. Windows x64 only. */
+        drawsDmHeaders?(): boolean;
         /** The first DM shown of each group of setDmListLayout, then of the others. Null for one with none. */
         dmListHeads?(): (string | null)[];
         /** The server folder of each server in one, for BetterFolders. x86-64 only. */
@@ -1034,9 +1041,13 @@ declare namespace Equicord {
         /** Draws avatars in front of user mentions in messages. */
         setMentionAvatars?(options: { showAtSymbol: boolean; } | null): void;
         /** Which of RoleColorEverywhere's places are colored, `messageText` in percent. */
-        setRoleColors?(places: { chatMentions?: boolean; memberList?: boolean; messageText?: number; }): void;
+        setRoleColors?(places: { chatMentions?: boolean; memberList?: boolean; voiceUsers?: boolean; messageText?: number; }): void;
         /** Colors names even while the role color setting shows dots. */
         setColoredNamesWithDots?(enabled: boolean): void;
+        /** A short text on the rows of these users on the Friends page, by user id. Null for none. Windows x64 only. */
+        setFriendDates?(dates: Record<string, string> | null): void;
+        /** Whether a click on a role dot copies the role's color, and one on a role in a profile. x86-64 only. */
+        setRoleDotCopy?(on: { dots: boolean; profiles: boolean; }): void;
         /** The CSS color a name has in the chat of a server, null for none. */
         nameColor?(userId: string, guildId?: string | null): string | null;
         /** Who types in a channel, drawn with avatars and colors in the typing line, or null for Phoenix's own line. */
@@ -1092,7 +1103,10 @@ declare namespace Equicord {
         /** Has channel rows ask for the indicators set with setChannelTyping. */
         watchChannelRows?(enabled: boolean): void;
         /** Who types in a channel, on its row in the channel list. At most three avatars show. */
-        setChannelTyping?(channelId: string, indicator: { avatars: string[]; dots: boolean; } | null): void;
+        setChannelTyping?(channelId: string, indicator: { avatars: string[]; dots: boolean; tooltip?: string; } | null): void;
+        /** Dims the rows of channels in the channel list or puts one of Phoenix's icons at their right end, by channel id and
+         * replacing the earlier ones. x86-64 only. */
+        setChannelLooks?(looks: Record<string, { dimmed?: boolean; icon?: string; tooltip?: string; }> | null): void;
         /** Draws the channel rows again, for the next step of the dots. */
         redrawChannelRows?(): void;
         /** Sends "equicord:reaction-shown" with { channelId, messageId, emoji, burst } once for each reaction drawn. The

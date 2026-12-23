@@ -1,7 +1,9 @@
 import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
+import { RelationshipStore } from "@api/Stores";
 import { registerStyle } from "@api/Styles";
 import { Devs, EquicordDevs } from "@utils/constants";
+import { setFriendDates } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const STORE_KEY = "SortFriendRequests_receivedAt";
@@ -33,10 +35,27 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         description: "Show dates on friend requests",
         default: false,
-        restartNeeded: true,
-        hidden: true,
+        hidden: () => !setFriendDates,
+        onChange: showDates,
     },
 });
+
+/** Discord's own date, or when the request was first seen here. */
+function showDates(): void {
+    if (!running || !settings.store.showDates) {
+        setFriendDates?.(null);
+        return;
+    }
+    const dates: Record<string, string> = {};
+    for (const [id, at] of Object.entries(receivedAt)) {
+        // A saved request can have been answered while the plugin was off, and friends have the same row.
+        const type = RelationshipStore.getRelationship(id)?.type ?? 3;
+        if (type !== 3 && type !== 4) continue;
+        const date = new Date(at);
+        dates[id] = `${date.getMonth() + 1}/${date.getDate()}/${date.getFullYear()}`;
+    }
+    setFriendDates?.(dates);
+}
 
 function parseSince(since: unknown): number | null {
     if (typeof since === "number" && Number.isFinite(since)) return since;
@@ -63,10 +82,12 @@ definePlugin({
         if (running && saved && typeof saved === "object") {
             receivedAt = { ...saved, ...receivedAt };
         }
+        showDates();
     },
 
     stop() {
         running = false;
+        showDates();
         disposeStyle?.();
         disposeStyle = null;
         receivedAt = {};
@@ -124,6 +145,7 @@ definePlugin({
                 }
             }
             if (dirty) void DataStore.set(STORE_KEY, receivedAt);
+            showDates();
         },
         RELATIONSHIP_ADD(data: Record<string, any>) {
             const id = String(data?.id ?? data?.user_id ?? "");
@@ -144,6 +166,7 @@ definePlugin({
                     void DataStore.set(STORE_KEY, receivedAt);
                 }
             }
+            showDates();
         },
         RELATIONSHIP_REMOVE(data: Record<string, any>) {
             const id = String(data?.id ?? data?.user_id ?? "");
@@ -151,6 +174,7 @@ definePlugin({
             if (receivedAt[id]) {
                 delete receivedAt[id];
                 void DataStore.set(STORE_KEY, receivedAt);
+                showDates();
             }
         },
     },

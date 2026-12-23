@@ -4,8 +4,8 @@ import { setRoleColors } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 function apply(): void {
-    const { chatMentions, memberList, colorChatMessages, messageSaturation } = settings.store;
-    setRoleColors?.({ chatMentions, memberList, messageText: colorChatMessages ? messageSaturation : 0 });
+    const { chatMentions, memberList, voiceUsers, colorChatMessages, messageSaturation } = settings.store;
+    setRoleColors?.({ chatMentions, memberList, voiceUsers, messageText: colorChatMessages ? messageSaturation : 0 });
 }
 
 const settings = definePluginSettings({
@@ -25,8 +25,7 @@ const settings = definePluginSettings({
         type: OptionType.BOOLEAN,
         default: true,
         description: "Show role colors in the voice chat user list",
-        // Phoenix builds these names with the color baked in.
-        hidden: true,
+        onChange: apply,
     },
     reactorsList: {
         type: OptionType.BOOLEAN,
