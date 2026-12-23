@@ -1,9 +1,8 @@
 //! Holds the first click on a voice or stage channel row, for VoiceChatDoubleClick.
 //!
-//! Phoenix shows a call before it asks the gateway for it, so the click has to be held before it does anything. The
-//! click listener of a channel row opens the channel through a function of its own, which keeps how the row was
-//! clicked in the workspace while it runs the navigation all other ways to a channel share. Nothing but a row calls
-//! it, so a join from a menu, an invite or a plugin never gets here.
+//! Phoenix shows a call before it asks the gateway for it, so the click has to be held before it does anything. A row
+//! opens its channel through the navigation other ways to a channel share, which joins a call only when it is told to.
+//! Nothing but a row tells it, so a join from a menu, an invite or a plugin is never held.
 
 use std::ffi::c_void;
 use std::ops::ControlFlow;
@@ -14,11 +13,11 @@ use std::time::{Duration, Instant};
 use serde_json::Value as Json;
 
 use crate::plugins::natives;
-use crate::utils::arguments;
-use crate::utils::flow::{self, Holder, Value};
+use crate::utils::arguments::{self, Abi};
+use crate::utils::flow::{self, Value};
 use crate::utils::hook::Hook;
 use crate::utils::image::Image;
-use crate::utils::ops::{Op, Operand, Target};
+use crate::utils::ops::{Cond, Condition, Op, Operand, Target};
 
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 const GUILD_VOICE: i64 = 2;
@@ -27,7 +26,7 @@ const CORE: &[u8] = b"discord-desktop-workspace/src/nav/nav_core.rs";
 const NAV: &[u8] = b"discord-desktop-workspace/src/nav.rs";
 const VOICE_OPS: &[u8] = b"client/src/ops/voice.rs";
 
-type OpenRow = extern "C-unwind" fn(*mut c_void, u64, usize, *mut c_void, *mut c_void);
+type Navigate = extern "C-unwind" fn(*mut c_void, u64, bool, *mut c_void, *mut c_void);
 type IsVocal = extern "C-unwind" fn(*mut c_void, u64, *mut c_void) -> bool;
 type Get = extern "C-unwind" fn(*mut c_void) -> *mut c_void;
 type InCall = extern "C-unwind" fn(*mut c_void, u64) -> bool;
@@ -39,7 +38,10 @@ static HELD: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Found {
-    /// Opens the channel of a clicked row: workspace, channel, how it opens, focus, app.
+    /// Opens a channel: workspace, channel, whether it may join the call, focus, app.
+    navigation: usize,
+    /// The one caller that lets `navigation` join, on behalf of a clicked row.
+    #[cfg_attr(not(test), allow(dead_code))]
     open_row: usize,
     /// Whether a channel is a voice or stage channel: workspace, channel, app.
     is_vocal: usize,
@@ -55,57 +57,6 @@ fn direct(op: Op) -> Option<usize> {
     match op {
         Op::Call(Target::Direct(callee)) => Some(callee),
         _ => None,
-    }
-}
-
-/// The navigation `function` runs, when it keeps its third argument in the workspace for that long.
-fn runs_for_a_row(image: &Image, function: usize) -> Option<usize> {
-    const NOT_A_ROW: u64 = 2;
-    let (start, end) = image.function_bounds(function)?;
-    let (mut kept, mut navigation) = (None, None);
-    flow::walk(image, start, end, |insn, state| {
-        if let Op::Store { src, mem, size: 1, .. } = insn.op
-            && let Value::Offset {
-                from: Holder::Argument(0),
-                offset,
-            } = state.address(mem, 0)
-        {
-            match state.operand(src) {
-                Value::Argument(2) => kept = Some(offset),
-                Value::Constant(NOT_A_ROW) if kept == Some(offset) && navigation.is_some() => {
-                    return ControlFlow::Break(());
-                }
-                _ => {}
-            }
-        } else if let Some(callee) = direct(insn.op)
-            && kept.is_some()
-            && state.argument(0) == Value::Argument(0)
-            && state.argument(1) == Value::Argument(1)
-        {
-            navigation = Some(callee);
-        }
-        ControlFlow::Continue(())
-    })?;
-    navigation
-}
-
-fn open_row(image: &Image) -> Result<(usize, usize), String> {
-    let core: Vec<usize> = image.functions_in_file(CORE).iter().map(|&(start, _)| start).collect();
-    let mut callers: Vec<usize> = core
-        .iter()
-        .flat_map(|&function| image.callers(function))
-        .filter_map(|site| image.function_start(site))
-        .collect();
-    callers.sort_unstable();
-    callers.dedup();
-    let found: Vec<(usize, usize)> = callers
-        .into_iter()
-        .filter_map(|caller| Some((caller, runs_for_a_row(image, caller)?)))
-        .filter(|(_, navigation)| core.contains(navigation))
-        .collect();
-    match found[..] {
-        [one] => Ok(one),
-        _ => Err(format!("row click not unique ({} matches)", found.len())),
     }
 }
 
@@ -133,8 +84,68 @@ fn vocal(image: &Image, function: (usize, usize)) -> Option<(usize, usize)> {
     (types == [GUILD_VOICE, GUILD_STAGE_VOICE]).then_some((account?, client?))
 }
 
+/// How `function` asks whether `client` is in the call of the channel it opens, when it skips that unless its third
+/// argument is set. `State` drops a bool that is copied as 32 bits, so the registers that hold it are kept here.
+fn asks_before_joining(image: &Image, function: (usize, usize), client: usize, voice: &[usize]) -> Option<usize> {
+    let third = flow::argument_registers(Abi::Win64)[2].bit();
+    let (mut may_join, mut tested, mut skipped_to) = (third, false, None);
+    flow::walk(image, function.0, function.1, |insn, state| {
+        match insn.op {
+            Op::Branch(target) if tested && insn.condition == Some(Condition::Flags(Cond::Equal)) => {
+                skipped_to = Some(target);
+            }
+            Op::Call(Target::Direct(callee))
+                if skipped_to.is_some_and(|target| target > insn.at)
+                    && voice.contains(&callee)
+                    && state.argument(0) == Value::Returned(Some(client))
+                    && state.argument(1) == Value::Argument(1) =>
+            {
+                return ControlFlow::Break(callee);
+            }
+            Op::Call(_) => may_join &= !third,
+            _ => {}
+        }
+        tested = matches!(insn.op, Op::Compare { lhs: Operand::Reg(lhs), rhs: Operand::Reg(rhs) }
+            if lhs == rhs && may_join & lhs.bit() != 0);
+        if insn.mem.is_none() && insn.reads != 0 && insn.reads & !may_join == 0 {
+            may_join |= insn.writes;
+        } else {
+            may_join &= !insn.writes;
+        }
+        ControlFlow::Continue(())
+    })
+}
+
+/// The one function that lets `navigation` join. All others have to forbid it, or a click could not be told from them.
+fn open_row(image: &Image, navigation: usize) -> Result<usize, String> {
+    let sites = image.callers(navigation);
+    let mut functions: Vec<(usize, usize)> = sites.iter().filter_map(|&site| image.function_bounds(site)).collect();
+    functions.sort_unstable();
+    functions.dedup();
+    let (mut joining, mut forbidding) = (Vec::new(), 0);
+    for (start, end) in functions {
+        flow::walk::<()>(image, start, end, |insn, state| {
+            if sites.contains(&insn.at) {
+                match state.argument(2) {
+                    Value::Constant(0) => forbidding += 1,
+                    Value::Constant(1) => joining.push(start),
+                    _ => {}
+                }
+            }
+            ControlFlow::Continue(())
+        });
+    }
+    match joining[..] {
+        [row] if forbidding + 1 == sites.len() => Ok(row),
+        _ => Err(format!(
+            "row click not unique ({} of {} callers may join, {forbidding} may not)",
+            joining.len(),
+            sites.len()
+        )),
+    }
+}
+
 fn locate(image: &Image) -> Result<Found, String> {
-    let (open_row, navigation) = open_row(image)?;
     let vocal: Vec<(usize, (usize, usize))> = image
         .functions_in_file(NAV)
         .into_iter()
@@ -144,29 +155,23 @@ fn locate(image: &Image) -> Result<Found, String> {
         return Err(format!("voice channel check not unique ({} matches)", vocal.len()));
     };
 
-    let (start, end) = image
-        .function_bounds(navigation)
-        .ok_or_else(|| format!("no function at the navigation {:#x}", navigation - image.base))?;
-    let voice = image.functions_in_file(VOICE_OPS);
-    let mut asked = Vec::new();
-    flow::walk::<()>(image, start, end, |insn, state| {
-        if let Some(callee) = direct(insn.op)
-            && state.argument(0) == Value::Returned(Some(client))
-            && state.argument(1) == Value::Argument(1)
-            && voice.iter().any(|&(start, _)| start == callee)
-        {
-            asked.push(callee);
-        }
-        ControlFlow::Continue(())
-    });
-    asked.sort_unstable();
-    asked.dedup();
-    let [in_call] = asked[..] else {
-        return Err(format!("call check not unique ({} matches)", asked.len()));
+    let voice: Vec<usize> = image
+        .functions_in_file(VOICE_OPS)
+        .iter()
+        .map(|&(start, _)| start)
+        .collect();
+    let navigations: Vec<(usize, usize)> = image
+        .functions_in_file(CORE)
+        .into_iter()
+        .filter_map(|function| Some((function.0, asks_before_joining(image, function, client, &voice)?)))
+        .collect();
+    let [(navigation, in_call)] = navigations[..] else {
+        return Err(format!("navigation not unique ({} matches)", navigations.len()));
     };
+    let open_row = open_row(image, navigation)?;
 
     for (target, count, name) in [
-        (open_row, 5, "row click"),
+        (navigation, 5, "navigation"),
         (is_vocal, 3, "voice channel check"),
         (account, 1, "account"),
         (in_call, 2, "call check"),
@@ -175,6 +180,7 @@ fn locate(image: &Image) -> Result<Found, String> {
     }
     arguments::forwards_leaf(image, client, 1).map_err(|refusal| refusal.describe("client"))?;
     Ok(Found {
+        navigation,
         open_row,
         is_vocal,
         account,
@@ -205,14 +211,15 @@ fn joins(found: &Found, workspace: *mut c_void, channel: u64, app: *mut c_void) 
     }
 }
 
-extern "C-unwind" fn open_row_detour(
+extern "C-unwind" fn navigate(
     workspace: *mut c_void,
     channel: u64,
-    how: usize,
+    may_join: bool,
     focus: *mut c_void,
     app: *mut c_void,
 ) {
-    if ENABLED.load(Ordering::Relaxed)
+    if may_join
+        && ENABLED.load(Ordering::Relaxed)
         && let Some(found) = FOUND.get()
         && joins(found, workspace, channel, app)
         && is_first(
@@ -224,8 +231,8 @@ extern "C-unwind" fn open_row_detour(
         return;
     }
     // SAFETY: set before the entry is patched, and it takes the same arguments.
-    let original: OpenRow = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Acquire)) };
-    original(workspace, channel, how, focus, app);
+    let original: Navigate = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Acquire)) };
+    original(workspace, channel, may_join, focus, app);
 }
 
 fn hold(args: &Json) -> Result<Json, String> {
@@ -241,14 +248,14 @@ pub fn install(image: &Image) -> String {
     };
     let _ = FOUND.set(found);
     // SAFETY: the locator matched the entry and its five arguments, and it returns nothing.
-    match unsafe { Hook::install(found.open_row, open_row_detour as *const () as usize, &ORIGINAL) } {
+    match unsafe { Hook::install(found.navigation, navigate as *const () as usize, &ORIGINAL) } {
         Ok(hook) => std::mem::forget(hook),
         Err(err) => return format!("VoiceChatDoubleClick: off ({err})"),
     }
     natives::register("holdVoiceRowClicks", hold);
     format!(
         "VoiceChatDoubleClick: row clicks hooked at {:#x}",
-        found.open_row - image.base
+        found.navigation - image.base
     )
 }
 
