@@ -311,6 +311,7 @@ fn install_hooks(host: &Option<Image>) -> Vec<String> {
         status.push(patches::loading_quotes::install(host));
         #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
         {
+            status.push(patches::own_activity_buttons::install(host));
             status.push(plugin_api::running_games::install(host));
             status.push(plugin_api::voice_panel::install(host));
         }
