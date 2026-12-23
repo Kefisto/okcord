@@ -476,7 +476,9 @@ function labelName({ guildId, userId, name, channelId, messageId }: ShownName): 
 
 function labelReply({ channelId, messageId, name }: { channelId: string; messageId: string; name: string; }): void {
     const reply = MessageStore.getMessage(channelId, messageId);
-    const quoted = reply?.referenced_message;
+    const reference = reply?.message_reference;
+    const quoted = reply?.referenced_message
+        ?? (reference?.message_id ? MessageStore.getMessage(reference.channel_id ?? channelId, reference.message_id) : undefined);
     if (!quoted?.author) return;
     const { global_name, username, id } = quoted.author;
     const guildId = reply?.guild_id ?? ChannelStore.getChannel(channelId)?.guild_id;
