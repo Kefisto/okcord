@@ -452,7 +452,7 @@ fn a_hidden_channel_is_dimmed_in_the_list_and_opens_a_lock_screen() {
         "guilds": [{
             "id": "77",
             "owner_id": FRIEND,
-            "roles": [{ "id": "77", "permissions": "1049600" }],
+            "roles": [{ "id": "77", "permissions": "1049600" }, { "id": "88", "permissions": "0" }],
             "channels": [
                 { "id": HIDDEN, "type": 0, "name": "staff", "topic": "About staff", "permission_overwrites": denied.clone() },
                 { "id": VOICE, "type": 2, "name": "No Access", "flags": 131072, "permission_overwrites": denied },
@@ -492,6 +492,19 @@ fn a_hidden_channel_is_dimmed_in_the_list_and_opens_a_lock_screen() {
     assert!(
         text.contains("Discord hides its name") && text.contains("Nobody is connected"),
         "{text}"
+    );
+    let staff = json!([{ "id": "88", "type": 0, "allow": "1024", "deny": "0" }, { "id": "77", "type": 0, "allow": "0", "deny": "1024" }]);
+    let updated = json!({ "id": HIDDEN, "guild_id": "77", "type": 0, "name": "staff", "permission_overwrites": staff });
+    rig.before("CHANNEL_UPDATE", &updated.to_string());
+    let member = json!({ "guild_id": "77", "user": { "id": ME }, "roles": ["88"] }).to_string();
+    crate::api::state::ingest("GUILD_MEMBER_UPDATE", &member);
+    rig.after("GUILD_MEMBER_UPDATE", &member);
+    rig.engine.fire_all_timers();
+    let looks = calls("setChannelLooks").pop().expect("no looks")[0].clone();
+    assert_eq!(
+        looks.as_object().unwrap().keys().collect::<Vec<_>>(),
+        [VOICE],
+        "a channel a new role opens still looks hidden"
     );
     settings_model::put("plugins.ShowHiddenChannels.channelStyle", json!(0));
     settings_model::put("plugins.ShowHiddenChannels.showMode", json!(0));
@@ -556,6 +569,16 @@ fn friend_requests_show_when_they_came() {
     assert_eq!(calls("setFriendDates").pop().unwrap()[0], json!({ GROUP: "5/6/2024" }));
     rig.after("RELATIONSHIP_REMOVE", &json!({ "id": GROUP, "type": 3 }).to_string());
     assert_eq!(calls("setFriendDates").pop().unwrap()[0], json!({}));
+    let befriended = json!({ "relationships": [{ "id": GROUP, "type": 1 }] }).to_string();
+    crate::api::state::ingest("READY", &befriended);
+    let request = json!({ "id": GROUP, "type": 3, "since": "2024-05-06T12:00:00Z" });
+    rig.after("RELATIONSHIP_ADD", &request.to_string());
+    assert_eq!(
+        calls("setFriendDates").pop().unwrap()[0],
+        json!({}),
+        "a friend has the date of an old request"
+    );
+    crate::api::state::reset();
     settings_model::set("plugins.SortFriends.showDates", false);
     rig.disable("SortFriends");
     assert_eq!(calls("setFriendDates").pop().unwrap()[0], Value::Null);

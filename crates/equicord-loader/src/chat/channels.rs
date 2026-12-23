@@ -571,6 +571,10 @@ mod tests {
             arguments::forwards(&image, list, LIST_ARGUMENTS)
                 .unwrap_or_else(|refusal| panic!("{variable}: {}", refusal.describe("row of the list")));
             pins.pin("list_row", Address(list - image.base));
+            let icons = gpui::locate::icon_names(&image, "icons/Settings.svg").expect(variable);
+            for icon in ["icons/Lock.svg", "icons/EyeSlash.svg"] {
+                assert!(icons.iter().any(|(name, _)| name == icon), "{variable}: no {icon}");
+            }
         }
     }
 

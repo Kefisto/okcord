@@ -1,5 +1,6 @@
 import * as DataStore from "@api/DataStore";
 import { definePluginSettings } from "@api/Settings";
+import { RelationshipStore } from "@api/Stores";
 import { registerStyle } from "@api/Styles";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { setFriendDates } from "@utils/native";
@@ -41,11 +42,19 @@ const settings = definePluginSettings({
 
 /** Discord's own date, or when the request was first seen here. */
 function showDates(): void {
-    const dates = Object.entries(receivedAt).map(([id, at]) => {
+    if (!running || !settings.store.showDates) {
+        setFriendDates?.(null);
+        return;
+    }
+    const dates: Record<string, string> = {};
+    for (const [id, at] of Object.entries(receivedAt)) {
+        // A saved request can have been answered while the plugin was off, and friends have the same row.
+        const type = RelationshipStore.getRelationship(id)?.type ?? 3;
+        if (type !== 3 && type !== 4) continue;
         const date = new Date(at);
-        return [id, `${date.getMonth() + 1}/${date.getDate()}/${date.getFullYear()}`];
-    });
-    setFriendDates?.(running && settings.store.showDates ? Object.fromEntries(dates) : null);
+        dates[id] = `${date.getMonth() + 1}/${date.getDate()}/${date.getFullYear()}`;
+    }
+    setFriendDates?.(dates);
 }
 
 function parseSince(since: unknown): number | null {

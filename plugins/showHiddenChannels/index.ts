@@ -92,6 +92,8 @@ interface HiddenChannel {
     type: number;
     flags: number;
     permission_overwrites: Record<string, any>[];
+    /** A role gained since lets you see it. */
+    opened?: boolean;
 }
 
 const hiddenChannels = new Map<string, HiddenChannel>();
@@ -344,7 +346,7 @@ function applyLooks(): void {
         return;
     }
     const look = { dimmed, icon, tooltip: "Hidden Channel" };
-    setChannelLooks?.(Object.fromEntries([...hiddenChannels.keys()].map(id => [id, look])));
+    setChannelLooks?.(Object.fromEntries([...hiddenChannels].filter(([, { opened }]) => !opened).map(([id]) => [id, look])));
 }
 
 function applyLooksSoon(): void {
@@ -509,6 +511,11 @@ definePlugin({
             const myId = getSelfId();
             if (gId && myId && uid === myId && Array.isArray(m?.roles)) {
                 selfRolesByGuild.set(gId, new Set(m.roles.map(String)));
+                const guild = GuildStore.getGuild(gId);
+                for (const hidden of hiddenChannels.values()) {
+                    if (hidden.guild_id === gId) hidden.opened = channelAccess(hidden, guild) === Access.Visible;
+                }
+                applyLooksSoon();
             }
         },
     },
