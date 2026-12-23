@@ -362,7 +362,8 @@ declare namespace Equicord {
          * "equicord:sessions-response" and "equicord:profile-refused" are before events with { url, status, body }: the
          * reply to Discord's Devices page, and a profile Discord refused with 403 or 404. Return it with another body,
          * which makes a refused profile a successful one. x86-64 only.
-         * "equicord:messages-loaded" is sent with { channelId: string } when a page of a channel's history lands. */
+         * "equicord:messages-loaded" is sent with { channelId: string } when a page of a channel's history lands.
+         * "equicord:running-games" is sent with { count: number } when Phoenix sees a game start or end. x86-64 only. */
         gateway?: Record<string, Listener>;
         /** Runs before Discord sees the event. Keep it fast, it holds the event for at most 100 ms. */
         gatewayBefore?: Record<string, Interceptor>;
@@ -472,6 +473,7 @@ declare namespace Equicord {
         channel: Record<string, any> & { id: string; };
         guild?: Record<string, any>;
         readonly messageReference?: OutgoingMessage["messageReference"];
+        readonly allowedMentions?: OutgoingMessage["allowedMentions"];
     }
 
     type CommandReturnValue = void | { content: string; };
@@ -531,6 +533,8 @@ declare namespace Equicord {
         readonly tts?: boolean;
         readonly stickerIds?: string[];
         readonly messageReference?: { channel_id: string; message_id: string };
+        /** For Discord's API. Says whether a reply pings, where that is known. */
+        readonly allowedMentions?: { parse: string[]; replied_user?: boolean } | null;
         nonce: string;
         /** Added to the flags Discord gets, such as 4096 for a silent message or 4 to hide embeds. */
         flags: number;
@@ -946,6 +950,14 @@ declare namespace Equicord {
         setLocalActivity?(id: string, activity: Record<string, any> | null): boolean;
         /** Rounds relative times like "3 days ago" down instead of to the nearest unit. */
         setRelativeTimeFloor?(enabled: boolean): boolean;
+        /** A short text in front of the channel's name in the panel of the call you are in, null for none. Clear yours in
+         * stop(). x86-64 only. */
+        setVoicePanelPrefix?(text: string | null): boolean;
+        /** Answers for one of Discord's experiments by its id, such as "2026-11-media-picture-in-picture", with a variant or
+         * with null for Discord's own answer. Nothing about it is reported. Clear yours in stop(). Windows x64 only. */
+        setExperiment?(id: string, variant: number | null): boolean;
+        /** How many games Phoenix sees running, without hidden ones and launchers. Null until it has looked. x86-64 only. */
+        runningGames?(): number | null;
         /** Your own self mute and self deafen settings, null before Phoenix has a voice client. `equicord.gateway.on`
          * gets `equicord:self-voice-state` with the same object when either changes. */
         selfVoiceState?(): { mute: boolean; deaf: boolean } | null;
@@ -1000,6 +1012,9 @@ declare namespace Equicord {
         /** There when a before handler of "equicord:reply-before" is asked about each reply that starts, with
          * { messageId, channelId, guildId, authorId, mention, toggle }. Return it with mention or toggle changed. */
         asksBeforeReply?(): boolean;
+        /** The last reply you started in a channel, null when you sent something there since. Phoenix does not say when
+         * one is dropped, or when its ping is switched in the reply bar. `answered` forgets it. */
+        startedReply?(channelId: string, answered?: boolean): { messageId: string; guildId: string | null; mention: boolean; } | null;
         /** IrcColors' settings, or null for Phoenix's own name colors. */
         setIrcColors?(options: Record<string, any> | null): void;
         /** Draws avatars in front of user mentions in messages. */

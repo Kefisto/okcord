@@ -30,6 +30,8 @@ pub mod declutter;
 pub mod disable_call_idle;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod embed_scripts;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod experiments;
 pub mod font_loader;
 pub mod force_owner_crown;
 pub mod gate;
@@ -70,6 +72,8 @@ pub mod no_unblock_to_jump;
 pub mod open_channel;
 pub mod open_url;
 #[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+pub mod own_activity_buttons;
 pub mod permission_free_will;
 pub mod picture_urls;
 #[cfg(target_arch = "x86_64")]

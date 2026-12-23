@@ -46,7 +46,7 @@ fn body_of(request: &Value) -> Value {
 
 impl Rig {
     /// A modal needs a window, so the plugin gets one that keeps its content in the storage.
-    fn with_modals(&mut self, name: &str) {
+    pub(super) fn with_modals(&mut self, name: &str) {
         let (_, code) = BUILTIN
             .iter()
             .find(|(_, code)| code.starts_with(&format!("// @name {name}\n")))
@@ -79,7 +79,7 @@ impl Rig {
         self.pump();
     }
 
-    fn modal(&mut self, action: &str, value: Option<&str>) {
+    pub(super) fn modal(&mut self, action: &str, value: Option<&str>) {
         self.after("TEST_MODAL", &json!({ "action": action, "value": value }).to_string());
         self.pump();
     }
@@ -560,6 +560,11 @@ fn the_console_runs_what_is_typed_next_to_the_shortcuts() {
     for (code, shown) in [
         ("me.username", "\"thororen\""),
         ("$_.length + 1", "9"),
+        (
+            "UserStore.getCurrentUser().id === findStore('UserStore').getCurrentUser().id",
+            "true",
+        ),
+        ("Stores.me().username", "\"thororen\""),
         ("Promise.resolve([1])", "[\n  1\n]"),
         ("missing", "ReferenceError"),
     ] {

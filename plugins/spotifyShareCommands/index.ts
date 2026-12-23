@@ -1,6 +1,7 @@
 import { findOption, OptionalMessageOption, sendBotMessage } from "@api/Commands";
 import { PresenceStore, UserStore } from "@api/Stores";
 import { Devs } from "@utils/constants";
+import { playedOnSpotify } from "@utils/spotify";
 import definePlugin from "@utils/types";
 
 interface SpotifyTrackInfo {
@@ -45,30 +46,47 @@ function getActiveTrack(): SpotifyTrackInfo | null {
     return fromStore;
 }
 
-function makeCommand(name: string, formatUrl: (track: SpotifyTrackInfo & { syncId: string }) => string): Equicord.Command {
+/** What Spotify says, for when Spotify is hidden from your status. */
+async function askSpotify(): Promise<SpotifyTrackInfo | null> {
+    const item = await playedOnSpotify().catch(() => null);
+    return item && {
+        syncId: item.id,
+        details: item.name,
+        state: item.artists?.map(({ name }) => name).join("; "),
+        album: item.album?.name,
+        albumId: item.album?.id ?? undefined,
+        artistId: item.artists?.[0]?.id ?? undefined,
+    };
+}
+
+function makeCommand(name: string, needs: (track: SpotifyTrackInfo) => unknown, formatUrl: (track: SpotifyTrackInfo & { syncId: string }) => string): Equicord.Command {
     return {
         name,
         description: `Share your current Spotify ${name} in chat`,
         options: [OptionalMessageOption],
         execute(options, { channel }) {
-            const track = getActiveTrack();
-            if (!track) {
-                sendBotMessage(channel.id, {
-                    content: "You're not listening to any music.",
-                });
-                return;
-            }
+            const share = (track: SpotifyTrackInfo | null) => {
+                if (!track) {
+                    sendBotMessage(channel.id, {
+                        content: "You're not listening to any music.",
+                    });
+                    return;
+                }
 
-            if (track.syncId == null) {
-                sendBotMessage(channel.id, {
-                    content: "Failed to find the track on spotify.",
-                });
-                return;
-            }
+                if (track.syncId == null) {
+                    sendBotMessage(channel.id, {
+                        content: "Failed to find the track on spotify.",
+                    });
+                    return;
+                }
 
-            const data = formatUrl(track as SpotifyTrackInfo & { syncId: string });
-            const message = findOption<string>(options, "message");
-            return { content: message ? `${message} ${data}` : data };
+                const data = formatUrl(track as SpotifyTrackInfo & { syncId: string });
+                const message = findOption<string>(options, "message");
+                return { content: message ? `${message} ${data}` : data };
+            };
+            const shown = getActiveTrack();
+            if (shown && (shown.syncId === null || needs(shown))) return share(shown);
+            return askSpotify().then(track => share(track ?? shown));
         },
     };
 }
@@ -133,14 +151,14 @@ definePlugin({
     },
 
     commands: [
-        makeCommand("track", track => `https://open.spotify.com/track/${track.syncId}`),
-        makeCommand("album", track =>
+        makeCommand("track", track => track.syncId, track => `https://open.spotify.com/track/${track.syncId}`),
+        makeCommand("album", track => track.albumId, track =>
             track.albumId
                 ? `https://open.spotify.com/album/${track.albumId}`
                 : track.album
                     ? `https://open.spotify.com/search/${encodeURIComponent(track.album)}`
                     : `https://open.spotify.com/track/${track.syncId}`),
-        makeCommand("artist", track => {
+        makeCommand("artist", track => track.artistId, track => {
             if (track.artistId) return `https://open.spotify.com/artist/${track.artistId}`;
             const artist = track.state?.split(";")[0]?.trim();
             return artist

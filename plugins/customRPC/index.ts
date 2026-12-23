@@ -625,7 +625,7 @@ definePlugin({
                 bordered: true,
                 children: [
                     { type: "heading", title: "Warning" },
-                    { type: "text", text: "You can't see your own buttons on your profile, but everyone else can see them fine." },
+                    { type: "text", text: "Your full profile does not show your own buttons, but everyone else can see them fine." },
                     { type: "text", text: "Some weird unicode text (\"fonts\" \u{1D591}\u{1D58E}\u{1D590}\u{1D58A} \u{1D599}\u{1D58D}\u{1D58E}\u{1D598}) may cause the rich presence to not show up, try using normal letters instead." },
                 ],
             },

@@ -673,3 +673,297 @@ fn hidden_media_stays_hidden_when_history_loads_again() {
     assert_eq!(next[0]["content"], "look");
     crate::api::state::reset();
 }
+
+#[test]
+fn spotify_share_commands_ask_spotify_when_the_status_does_not_say_it() {
+    let mut rig = Rig::new();
+    let asked = serve(|path, _| match path {
+        "/users/@me/connections" => Some(json!([{ "type": "spotify", "id": "acc" }])),
+        "/users/@me/connections/spotify/acc/access-token" => Some(json!({ "access_token": "test" })),
+        "https://api.spotify.com/v1/me/player" => Some(json!({
+            "device": { "is_active": true },
+            "item": { "id": "t1", "name": "Song", "artists": [{ "id": "a1", "name": "One" }], "album": { "id": "al", "name": "Album" } },
+        })),
+        "/channels/1/messages" => Some(json!({})),
+        _ => None,
+    });
+    let posted = |asked: &Mutex<Vec<Value>>| -> Vec<Value> {
+        let asked = asked.lock().unwrap();
+        asked
+            .iter()
+            .filter(|request| request["method"] == "POST")
+            .map(|request| request["body"].clone())
+            .collect()
+    };
+    rig.builtin("SpotifyShareCommands");
+    me(&mut rig);
+    for (command, link) in [
+        ("/track look", "look https://open.spotify.com/track/t1"),
+        ("/album", "https://open.spotify.com/album/al"),
+        ("/artist", "https://open.spotify.com/artist/a1"),
+    ] {
+        asked.lock().unwrap().clear();
+        let message = json!({
+            "channelId": "1", "content": command, "nonce": "2",
+            "messageReference": { "channel_id": "1", "message_id": "9" },
+            "allowedMentions": { "parse": ["users"], "replied_user": false },
+        });
+        assert!(matches!(
+            rig.before("equicord:send", &message.to_string()),
+            Some(Verdict::Drop)
+        ));
+        wait_for(&mut rig, || !posted(&asked).is_empty());
+        assert_eq!(
+            posted(&asked),
+            [json!({
+                "content": link, "message_reference": { "channel_id": "1", "message_id": "9" },
+                "allowed_mentions": { "parse": ["users"], "replied_user": false },
+            })]
+        );
+    }
+    let status = json!({ "user": { "id": "848339671629299742" }, "status": "online", "activities": [{
+        "type": 2, "name": "Spotify", "sync_id": "t2", "metadata": { "album_id": "b2", "artist_ids": ["c2"] },
+    }] });
+    rig.after("PRESENCE_UPDATE", &status.to_string());
+    asked.lock().unwrap().clear();
+    assert_eq!(rig.send("/album"), "https://open.spotify.com/album/b2");
+    assert!(asked.lock().unwrap().is_empty(), "the status already said it");
+    crate::api::rest::clear_test_mock();
+}
+
+#[test]
+fn auto_dnd_goes_by_the_running_games_once_phoenix_tells_them() {
+    let mut rig = Rig::new();
+    let rest = rig.record_rest();
+    settings_model::put("plugins.AutoDNDWhilePlaying.statusToSet", json!("dnd"));
+    rig.builtin("AutoDNDWhilePlaying");
+    let online = "WgoKCAoGb25saW5l";
+    let log_in = |rig: &mut Rig| {
+        crate::plugin_api::user_settings::ingest("READY", &json!({ "user_settings_proto": online }));
+        let ready = r#"{"user":{"id":"848339671629299742"},"sessions":[{"status":"online","activities":[]}]}"#;
+        rig.after("READY", ready);
+        rig.pump();
+    };
+    // A game that already runs when Discord starts waits for the login.
+    rig.after("equicord:running-games", r#"{ "count": 1 }"#);
+    rig.pump();
+    assert!(rest.lock().unwrap().is_empty());
+    log_in(&mut rig);
+    assert_eq!(rest.lock().unwrap().drain(..).count(), 1);
+    rig.after("equicord:running-games", r#"{ "count": 0 }"#);
+    rig.pump();
+    rest.lock().unwrap().clear();
+    let mut games = |count: usize| {
+        rig.after("equicord:running-games", &json!({ "count": count }).to_string());
+        // Activity sharing is off, so the status names no game. That must not end the game.
+        let status = json!({ "user": { "id": "848339671629299742" }, "status": "online", "activities": [] });
+        rig.after("PRESENCE_UPDATE", &status.to_string());
+        rig.pump();
+        let rest = rest.lock().unwrap();
+        rest.iter()
+            .map(|request| request["body"]["settings"].as_str().unwrap_or_default().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let dnd = "WgcKBQoDZG5k";
+    assert!(games(0).is_empty());
+    assert_eq!(games(1), [dnd]);
+    assert_eq!(games(2), [dnd]);
+    assert_eq!(games(0), [dnd, online]);
+    crate::api::rest::clear_test_mock();
+}
+
+#[test]
+fn a_voice_message_answers_the_message_a_reply_was_started_for() {
+    let mut rig = Rig::new();
+    plugins::natives::register("setExperiment", |args| {
+        CALLS
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .push(("setExperiment", args.clone()));
+        Ok(Value::Bool(true))
+    });
+    CALLS.lock().unwrap_or_else(|err| err.into_inner()).clear();
+    plugins::natives::register("voiceRecorder", |args| {
+        Ok(match args[0].as_str() {
+            Some("result") => json!({ "audio": "T2dnUw==", "waveform": "AAEC", "duration": 1.5 }),
+            Some("elapsed") => json!(0),
+            _ => Value::Null,
+        })
+    });
+    static ANSWERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    plugins::natives::register("startedReply", |args| {
+        assert_eq!(args[0], "1");
+        let answered = ANSWERED.fetch_or(args[1] == true, std::sync::atomic::Ordering::Relaxed);
+        Ok(if answered {
+            Value::Null
+        } else {
+            json!({ "messageId": "9", "guildId": "2", "mention": false })
+        })
+    });
+    let asked = serve(|path, _| match path {
+        "/channels/1/attachments" => Some(json!({ "attachments": [{
+            "id": 0, "upload_filename": "made/up/voice-message.ogg",
+            "upload_url": "https://discord-attachments-uploads-prd.storage.googleapis.com/made/up",
+        }] })),
+        _ => Some(json!({})),
+    });
+    rig.with_modals("VoiceMessages");
+    let experiment = "2026-09-desktop-voice-message-recording";
+    assert_eq!(calls("setExperiment"), [json!([experiment, 1])]);
+    let sent = |rig: &mut Rig| {
+        asked.lock().unwrap().clear();
+        rig.click(
+            "context_menu",
+            "VoiceMessages",
+            "vc-send-vmsg",
+            json!({ "channelId": "1" }),
+        );
+        rig.modal("record", None);
+        rig.modal("record", None);
+        let ready = rig.home.join("plugins-data").join("VoiceMessages.json");
+        wait_for(rig, || {
+            std::fs::read_to_string(&ready).is_ok_and(|text| text.contains("Length 0:01"))
+        });
+        rig.modal("send", None);
+        let message = || {
+            let asked = asked.lock().unwrap();
+            asked
+                .iter()
+                .find(|request| request["path"] == "/channels/1/messages")
+                .map(|request| request["body"].clone())
+        };
+        wait_for(rig, || message().is_some());
+        message().unwrap()
+    };
+    let answered = sent(&mut rig);
+    assert_eq!(
+        (&answered["flags"], &answered["attachments"][0]["waveform"]),
+        (&json!(8192), &json!("AAEC"))
+    );
+    assert_eq!(
+        answered["message_reference"],
+        json!({ "channel_id": "1", "message_id": "9", "guild_id": "2" })
+    );
+    assert_eq!(answered["allowed_mentions"]["replied_user"], false);
+    assert_eq!(
+        sent(&mut rig)["message_reference"],
+        Value::Null,
+        "one reply is answered once"
+    );
+    rig.disable("VoiceMessages");
+    assert_eq!(calls("setExperiment").pop(), Some(json!([experiment, null])));
+    crate::api::rest::clear_test_mock();
+}
+
+#[test]
+fn the_tenor_command_shows_gifs_and_sends_the_picked_one() {
+    let mut rig = Rig::new();
+    settings_model::put("plugins.GifProviderSwitcher.provider", json!("tenor"));
+    let asked = serve(|path, _| {
+        if path.starts_with("https://api.tenor.com/v1/search") {
+            let media = |name: &str| json!({ "url": format!("https://media.tenor.com/{name}"), "dims": [200, 100], "preview": "" });
+            return Some(json!({ "results": [{
+                "id": "1", "title": "cat", "url": "https://tenor.com/view/cat-1", "itemurl": "https://tenor.com/view/cat-1",
+                "media": [{ "gif": media("cat.gif"), "tinygif": media("cat-tiny.gif"), "mp4": media("cat.mp4"), "webm": media("cat.webm") }],
+            }] }));
+        }
+        (path == "/channels/1/messages" || path.starts_with("https://api.tenor.com")).then(|| json!({}))
+    });
+    rig.with_modals("GifProviderSwitcher");
+    let command = json!({
+        "channelId": "1", "content": "/tenor two cats", "nonce": "2",
+        "messageReference": { "channel_id": "1", "message_id": "9" },
+        "allowedMentions": { "parse": ["users"], "replied_user": false },
+    });
+    assert!(matches!(
+        rig.before("equicord:send", &command.to_string()),
+        Some(Verdict::Drop)
+    ));
+    let shown = rig.home.join("plugins-data").join("GifProviderSwitcher.json");
+    wait_for(&mut rig, || {
+        std::fs::read_to_string(&shown).is_ok_and(|text| text.contains("media.tenor.com"))
+    });
+    let modal = rig.storage("GifProviderSwitcher")["modal"].clone();
+    assert_eq!(modal["title"], "two cats");
+    assert_valid_ui_node(&modal["body"], "GifProviderSwitcher");
+    assert!(
+        asked.lock().unwrap()[0]["path"].as_str().unwrap().contains("two+cats"),
+        "{:?}",
+        asked.lock().unwrap()[0]
+    );
+    rig.modal("pick:0", None);
+    let sent = || {
+        let asked = asked.lock().unwrap();
+        asked
+            .iter()
+            .find(|request| request["method"] == "POST")
+            .map(|request| request["body"].clone())
+    };
+    wait_for(&mut rig, || sent().is_some());
+    let sent = sent().unwrap();
+    assert!(sent["content"].as_str().unwrap().contains("tenor.com"), "{sent}");
+    assert_eq!(sent["message_reference"]["message_id"], "9");
+    assert_eq!(sent["allowed_mentions"]["replied_user"], false);
+    settings_model::put("plugins.GifProviderSwitcher.provider", Value::Null);
+    crate::api::rest::clear_test_mock();
+}
+
+#[test]
+fn the_call_timer_goes_into_the_voice_panel_where_it_can() {
+    static PANEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    CALLS.lock().unwrap_or_else(|err| err.into_inner()).clear();
+    plugins::natives::register("setVoicePanelPrefix", |args| {
+        CALLS
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .push(("setVoicePanelPrefix", args.clone()));
+        Ok(Value::Bool(PANEL.load(std::sync::atomic::Ordering::Relaxed)))
+    });
+    me(&mut rig);
+    rig.builtin("CallTimer");
+    let mut voice = |channel: Value| {
+        let state = json!({ "user_id": "848339671629299742", "channel_id": channel }).to_string();
+        crate::api::state::ingest("VOICE_STATE_UPDATE", &state);
+        rig.after("VOICE_STATE_UPDATE", &state);
+        rig.pump();
+        calls("setVoicePanelPrefix").pop()
+    };
+    assert_eq!(voice(json!("88")), Some(json!(["00:00"])));
+    let beside_mute = crate::plugin_api::extensions::visible_for_slot("user_area");
+    assert!(beside_mute.iter().all(|entry| entry.owner != "CallTimer"));
+    assert_eq!(voice(Value::Null), Some(json!([null])));
+    PANEL.store(false, std::sync::atomic::Ordering::Relaxed);
+    crate::api::state::reset();
+}
+
+#[test]
+fn an_activity_you_had_can_be_ignored_from_the_settings() {
+    let mut rig = Rig::new();
+    crate::api::state::reset();
+    me(&mut rig);
+    rig.builtin("IgnoreActivities");
+    let sent = |rig: &mut Rig| {
+        let activity = json!({ "name": "Chess", "type": 0, "application_id": "832012774040141894", "flags": 256 });
+        let frame =
+            json!({ "op": 3, "name": "PRESENCE_UPDATE", "d": { "status": "online", "activities": [activity] } });
+        match rig.before("equicord:out:PRESENCE_UPDATE", &frame.to_string()) {
+            Some(Verdict::Replace(out)) => serde_json::from_str::<Value>(&out).unwrap()["d"]["activities"].clone(),
+            _ => frame["d"]["activities"].clone(),
+        }
+        .as_array()
+        .unwrap()
+        .len()
+    };
+    assert_eq!(sent(&mut rig), 1);
+    for (action, left) in [("ignore:832012774040141894", 0), ("unignore:832012774040141894", 1)] {
+        let shown = rig.render_ui("IgnoreActivities", "idsList").unwrap();
+        assert_valid_ui_node(&shown, "IgnoreActivities");
+        assert!(shown.to_string().contains(&format!("\"{action}\"")), "{shown}");
+        rig.ui_action("IgnoreActivities", "idsList", action, None);
+        assert_eq!(sent(&mut rig), left, "{action}");
+    }
+    crate::api::gateway::drain_queued_sends();
+    crate::api::state::reset();
+}

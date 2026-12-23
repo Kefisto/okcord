@@ -25,6 +25,9 @@ interface IgnoredActivity {
 }
 
 const IDS_KEY = "idsList";
+const SEEN_KEY = "seen";
+const MOST_SEEN = 15;
+const EMBEDDED = 1 << 8;
 let active = false;
 /** What Phoenix last sent before the filter, so an activity can come back. */
 let lastActivities: Record<string, any>[] | undefined;
@@ -56,6 +59,29 @@ function getIgnoredActivities(): IgnoredActivity[] {
     return Array.isArray(settings.store.ignoredActivities)
         ? (settings.store.ignoredActivities as IgnoredActivity[])
         : [];
+}
+
+function getSeen(): IgnoredActivity[] {
+    const seen = Storage.get<IgnoredActivity[]>(SEEN_KEY, []);
+    return Array.isArray(seen) ? seen : [];
+}
+
+/** Keeps the last activities you had, Discord's own embedded ones too, so each has a button in the settings. */
+function remember(activities: Record<string, any>[]): void {
+    const seen = getSeen();
+    const fresh = activities
+        .filter((act, at) => typeof act?.application_id === "string" && typeof act.name === "string"
+            && !seen.some(a => a.id === act.application_id) && activities.findIndex(a => a?.application_id === act.application_id) === at)
+        .map(act => ({ id: act.application_id, name: act.name, type: act.flags & EMBEDDED ? ActivitiesTypes.Embedded : ActivitiesTypes.Game }));
+    if (fresh.length) Storage.set(SEEN_KEY, [...fresh, ...seen].slice(0, MOST_SEEN) as unknown as Equicord.Json);
+}
+
+function toggleActivity(id: string, name: string, type: number): void {
+    const current = getIgnoredActivities();
+    settings.store.ignoredActivities = current.some(a => a?.id === id)
+        ? current.filter(a => a?.id !== id)
+        : [...current, { id, name, type }];
+    recalculateActivities();
 }
 
 function isActivityTypeIgnored(type: number, appId?: string): boolean {
@@ -202,6 +228,21 @@ const settings = definePluginSettings({
                     });
                 }
             }
+            const seen = getSeen().filter(act => !ignored.some(a => a?.id === act.id));
+            if (seen.length > 0) {
+                children.push({ type: "divider" }, { type: "text", text: "Activities you had lately", size: 12, color: "muted" });
+                for (const act of seen) {
+                    children.push({
+                        type: "row",
+                        gap: 8,
+                        justify: "between",
+                        children: [
+                            { type: "text", text: act.name, size: 12 },
+                            { type: "button", id: `ignore-${act.id}`, label: "Disable Activity", icon: "icons/EyeSlash.svg", variant: "secondary", size: "small", action: `ignore:${act.id}` },
+                        ],
+                    });
+                }
+            }
             return { type: "stack", gap: 6, children };
         },
         onAction(action: string, value?: string) {
@@ -209,6 +250,9 @@ const settings = definePluginSettings({
                 const ids = Array.from(new Set(value.split(",").map(id => id.trim()).filter(Boolean)));
                 Storage.set(IDS_KEY, ids.join(", "));
                 recalculateActivities();
+            } else if (action.startsWith("ignore:")) {
+                const activity = getSeen().find(({ id }) => id === action.slice("ignore:".length));
+                if (activity) toggleActivity(activity.id, activity.name, activity.type);
             } else if (action.startsWith("unignore:")) {
                 const targetId = action.slice("unignore:".length);
                 settings.store.ignoredActivities = getIgnoredActivities().filter(a => a?.id !== targetId);
@@ -273,12 +317,8 @@ definePlugin({
                 return {
                     checked: !getIgnoredActivities().some(a => a.id === id),
                     onClick() {
-                        const current = getIgnoredActivities();
                         const activity = PresenceStore.getStatus()?.activities?.find((a: any) => a.application_id === id);
-                        settings.store.ignoredActivities = current.some(a => a.id === id)
-                            ? current.filter(a => a.id !== id)
-                            : [...current, { id, name: activity?.name ?? id, type: ActivitiesTypes.Game }];
-                        recalculateActivities();
+                        toggleActivity(id, activity?.name ?? id, ActivitiesTypes.Game);
                     },
                 };
             },
@@ -302,6 +342,7 @@ definePlugin({
                 return;
             }
             lastActivities = d.activities;
+            remember(d.activities);
             const kept = d.activities.filter((act: Record<string, any>) => !isActivityIgnored(act));
             if (kept.length !== d.activities.length) {
                 d.activities = kept;

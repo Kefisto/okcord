@@ -1,10 +1,13 @@
 import { definePluginSettings } from "@api/Settings";
 import { Devs } from "@utils/constants";
-import { openExternal, openVideoWindow, showToast } from "@utils/native";
+import { openExternal, openVideoWindow, setExperiment, showToast } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { getContextMessage } from "../viewRaw/messageContext";
 
 const HOST = /^https:\/\/(?:cdn\.discordapp\.com|media\.discordapp\.net|images-ext-\d+\.discordapp\.net)\//;
+
+/** Phoenix's own floating player. It keeps the picture playing where it was. */
+const STICKY_EXPERIMENT = "2026-11-media-picture-in-picture";
 
 interface Video {
     url: string;
@@ -40,6 +43,19 @@ definePlugin({
     isVencord: true,
     isModified: true,
     settings,
+
+    start() {
+        setExperiment?.(STICKY_EXPERIMENT, 1);
+    },
+
+    stop() {
+        setExperiment?.(STICKY_EXPERIMENT, null);
+    },
+
+    settingsAboutComponent: () => setExperiment ? {
+        type: "text",
+        text: "The button over a message opens its video in a window above all others. To have a playing video follow you through Discord, turn on \"Sticky media playback\" in Discord's Chat settings.",
+    } : null,
 
     messagePopoverButton: {
         icon: "icons/WindowLaunch.svg",

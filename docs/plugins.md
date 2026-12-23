@@ -84,6 +84,7 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Read, watch or set streamer mode | `StreamerModeStore.enabled`, the `equicord:streamer-mode` event, `setStreamerMode` from `@utils/native` | `plugins/streamerModeOnStream` |
 | Round relative times like "3 days ago" down instead of to the nearest unit | `setRelativeTimeFloor` from `@utils/native` | `plugins/dontRoundMyTimestamps` |
 | Start a reply or an edit the way Phoenix does, or change the ping of a reply before it starts | `replyToMessage` and `editMessage` from `@utils/native`, a before handler of `equicord:reply-before` | `plugins/quickReply`, `plugins/noReplyMention` |
+| Know which message a reply was started for | `startedReply` from `@utils/native` | `plugins/voiceMessages` |
 | Watch the selection in the chat input, or replace a piece of the draft | the `equicord:draft-selection` event, `replaceInDraft` from `@utils/native` | `plugins/characterCounter`, `plugins/noMaskedUrlPaste` |
 | Draw another text for a name in chat, mentions and member lists | `watchNames` and `setNameLabel` from `@utils/native` with the `equicord:name-shown` event | `plugins/showMeYourName` |
 | Add a short text to the line that quotes the message a reply answers | `watchReplies` and `setReplyText` from `@utils/native` | `plugins/replyTimestamp` |
@@ -118,6 +119,9 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Add buttons to the title bar, or to the channel header's toolbar with `location: "channeltoolbar"` | `addHeaderBarButton` from `@api/HeaderBar` | `plugins/equiTweaks` |
 | Know when someone in your voice call starts or stops speaking | the `equicord:speaking` event | `plugins/orbolayBridge` |
 | Know when a channel is opened or its messages have loaded | the `equicord:channel-select` and `equicord:messages-loaded` events | `plugins/messageFetchTimer` |
+| Know when Phoenix sees a game start or end | the `equicord:running-games` event, `runningGames` from `@utils/native` | `plugins/autoDndWhilePlaying` |
+| Put a short text in front of the channel's name in the panel of your call | `setVoicePanelPrefix` from `@utils/native` | `plugins/callTimer` |
+| Answer for one of Discord's experiments | `setExperiment` from `@utils/native` | `plugins/pictureInPicture` |
 | Read or toggle your own self mute and self deafen | `MediaEngineStore` and `VoiceActions` from `@api/Stores`, the `equicord:self-voice-state` event | `plugins/micLoopbackTester` |
 | Add buttons to the user area at the bottom of the channel list | `addUserAreaButton` from `@api/UserArea` | `plugins/micLoopbackTester` |
 | Add items to the server list | `addServerListElement` from `@api/ServerList` | `plugins/hideServers` |

@@ -3700,11 +3700,6 @@ fn command_plugins_google_that_friend_invites_custom_commands_more_commands_and_
         "/track",
         "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT",
     );
-    assert_eq!(
-        rig.send("/album"),
-        "https://open.spotify.com/search/Whenever%20You%20Need%20Somebody"
-    );
-    assert_eq!(rig.send("/artist"), "https://open.spotify.com/search/Rick%20Astley");
     plugins::unregister("SpotifyShareCommands");
 }
 

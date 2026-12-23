@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use crate::api::gateway::{self, Verdict};
 use crate::api::rest;
+use crate::chat::pane::{self, Started};
 use crate::log;
 #[cfg(target_arch = "aarch64")]
 use crate::utils::arm64;
@@ -104,10 +105,11 @@ extern "C-unwind" fn create(out: usize, text: *const u8, len: usize, nonce: u64)
     };
     let mut data =
         json!({ "channelId": channel.to_string(), "content": content, "nonce": nonce.to_string(), "flags": 0 });
+    let started = pane::take_reply(channel);
     if defer_send(channel, nonce, content) {
         return original(out, text, len, nonce);
     }
-    unsafe { send_fields(future, channel, &mut data) };
+    unsafe { send_fields(future, channel, started, &mut data) };
     let verdict = catch_unwind(AssertUnwindSafe(|| gateway::local("equicord:send", data.to_string())));
     match verdict {
         Ok(Some(Verdict::Replace(json))) => {
@@ -184,10 +186,11 @@ extern "C-unwind" fn eq_messages_create_detour(text: *const u8, len: usize, nonc
     };
     let mut data =
         json!({ "channelId": channel.to_string(), "content": content, "nonce": nonce.to_string(), "flags": 0 });
+    let started = pane::take_reply(channel);
     if defer_send(channel, nonce, content) {
         return call(text, len);
     }
-    unsafe { send_fields(future, channel, &mut data) };
+    unsafe { send_fields(future, channel, started, &mut data) };
     let verdict = catch_unwind(AssertUnwindSafe(|| gateway::local("equicord:send", data.to_string())));
     match verdict {
         Ok(Some(Verdict::Replace(json))) => {
@@ -297,6 +300,7 @@ fn before_post(
         "nonce": nonce.map(|n| n.to_string()).unwrap_or_else(|| payload["nonce"].as_str().unwrap_or_default().to_owned()),
         "content": content, "flags": flags, "tts": payload["tts"].as_bool().unwrap_or_default(),
         "stickerIds": payload["sticker_ids"], "messageReference": payload["message_reference"],
+        "allowedMentions": payload["allowed_mentions"],
         "uploads": payload["attachments"],
         "validNonShortcutEmojis": payload["validNonShortcutEmojis"], "invalidEmojis": payload["invalidEmojis"],
     });
@@ -327,7 +331,7 @@ fn before_post(
     result
 }
 
-unsafe fn send_fields(future: usize, channel: u64, data: &mut Value) {
+unsafe fn send_fields(future: usize, channel: u64, started: Option<Started>, data: &mut Value) {
     let read = |at: usize| unsafe { ((future + at) as *const u64).read_unaligned() };
     let (reply, tts, stickers) = (
         REPLY.load(Ordering::Acquire),
@@ -351,7 +355,12 @@ unsafe fn send_fields(future: usize, channel: u64, data: &mut Value) {
     };
     data["stickerIds"] = ids.iter().map(|id| id.to_string()).collect();
     if unsafe { ((future + reply - 8) as *const u32).read_unaligned() } == 1 {
-        data["messageReference"] = json!({ "channel_id": channel.to_string(), "message_id": read(reply).to_string() });
+        let message = read(reply);
+        data["messageReference"] = json!({ "channel_id": channel.to_string(), "message_id": message.to_string() });
+        if let Some(started) = started.filter(|started| started.message == message) {
+            data["allowedMentions"] =
+                json!({ "parse": ["users", "roles", "everyone"], "replied_user": started.mention });
+        }
     }
 }
 
