@@ -25,6 +25,7 @@ export const setExperiment = equicord.native.setExperiment?.bind(equicord.native
 export const selfVoiceState = equicord.native.selfVoiceState?.bind(equicord.native);
 export const toggleSelfMute = equicord.native.toggleSelfMute?.bind(equicord.native);
 export const toggleSelfDeaf = equicord.native.toggleSelfDeaf?.bind(equicord.native);
+export const holdVoiceRowClicks = equicord.native.holdVoiceRowClicks?.bind(equicord.native);
 export const getDebugInfo = equicord.native.getDebugInfo?.bind(equicord.native);
 export const relaunch = equicord.native.relaunch?.bind(equicord.native);
 export const openUserProfile = equicord.native.openUserProfile?.bind(equicord.native);

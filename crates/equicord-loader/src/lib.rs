@@ -306,7 +306,10 @@ fn install_hooks(host: &Option<Image>, status: &mut Report) {
             status.push(plugin_api::leyline_slots::install(host));
         }
         #[cfg(all(windows, target_arch = "x86_64"))]
-        status.push(patches::no_system_badge::install(host));
+        {
+            status.push(patches::no_system_badge::install(host));
+            status.push(patches::voice_double_click::install(host));
+        }
         status.push(patches::picture_urls::install(host));
         status.push(patches::always_animate::install(host));
         status.push(patches::spotify::install(host));

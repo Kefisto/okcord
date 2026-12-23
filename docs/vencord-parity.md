@@ -63,7 +63,7 @@ installing every hook into a mapped copy of the real Discord.exe (stable 2.0.101
 | USRBG | Voice tile background: no hook for the tile, setting removed |
 | ValidUser | No name from the profile for users the user request fails for |
 | ViewIcons | Clicking a banner in a profile: no hook. Phoenix opens avatars itself |
-| VoiceChatDoubleClick | Broken: a click leaves the call at "Waiting for Voice Server" and a double click does not join. Phoenix shows the call before it asks, so the click itself has to be held. Leave it off |
+| VoiceChatDoubleClick | Only on Windows x64, elsewhere it does nothing. Joining on two clicks is not confirmed in a live Discord yet |
 | VoiceMessages | No noise suppression or echo switch, no reply, records from the default microphone only |
 | WhoReacted | A click on an avatar reacts like the button, `clickableAvatars` is hidden. No tooltip or "+N" popout |
 
