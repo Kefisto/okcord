@@ -9,7 +9,8 @@ use super::{
     clip::{ClipBoundary, MaskStack, ViewportScope},
     locate,
     raw_mask::OverflowMask,
-    retained, sprite,
+    retained,
+    sprite::{self, Kind, Record},
 };
 use crate::components::gpui::{surface_style_layout::ComputedFields, surface_transform::Affine};
 use crate::utils::hook::Hook;
@@ -18,7 +19,6 @@ mod cached;
 mod elements;
 pub(in crate::components::gpui) use cached::with_draw as with_native_draw;
 
-const OPERATION_SIZE: usize = 256;
 const MATRIX_SIZE: usize = size_of::<NativeMatrix>();
 type PaintBytes = [u8; MATRIX_SIZE];
 
@@ -266,13 +266,13 @@ pub(in crate::components::gpui) fn install_scaling(image: &Image, style: &Comput
     }
     let masks = *MASKS.get_or_init(|| MaskStack::resolve(image));
     let replay = Replay::locate(image).ok_or("native paint replay unavailable")?;
-    if replay.operation_size != OPERATION_SIZE {
+    let sprites = sprite::SpritePaint::locate(image, replay.entry).ok_or("native sprite matrix unavailable")?;
+    if replay.operation_size != sprites.record.size() {
         return Err(format!(
             "unsupported {}-byte native paint operations",
             replay.operation_size
         ));
     }
-    let sprites = sprite::SpritePaint::locate(image, replay.entry).ok_or("native sprite matrix unavailable")?;
     let scale = window_scale(image).ok_or("native Window device scale unavailable")?;
     crate::utils::arguments::forwards(image, sprites.insertion, 2)
         .map_err(|error| error.describe("GPUI sprite insert"))?;
@@ -290,8 +290,8 @@ pub(in crate::components::gpui) fn install_scaling(image: &Image, style: &Comput
     SITES
         .set(Sites {
             replay,
+            elements: elements::Sites::locate(image, insertion, sprites.record),
             sprites,
-            elements: elements::Sites::locate(image, insertion),
             scale,
             masks,
             overflow,
@@ -319,7 +319,7 @@ pub(in crate::components::gpui) fn install_scaling(image: &Image, style: &Comput
 }
 
 #[repr(C, align(16))]
-struct Operation([MaybeUninit<u8>; OPERATION_SIZE]);
+struct Operation([MaybeUninit<u8>; Record::LARGEST]);
 
 struct CachedField {
     length: usize,
@@ -363,53 +363,61 @@ unsafe fn prepare(scene: *mut u8, operation: *mut u8, copy: &mut Operation, site
     if operation.is_null() {
         return None;
     }
+    let record = sites.sprites.record;
     // SAFETY: the validated native caller gives insertion an owned primitive.
-    let tag = unsafe { operation.cast::<u64>().read_unaligned() };
+    let tag = unsafe { record.tag(operation) };
+    let kind = record.kind(tag)?;
+    // SAFETY: the tag names the kind of this owned primitive.
+    let source = unsafe { record.fields(operation, kind) };
+    if source.is_null() {
+        return None;
+    }
     let mut original = [0; MATRIX_SIZE];
     let mut projected = [0; MATRIX_SIZE];
     let offset;
     let size;
     let clip_offset;
-    match tag {
-        6 | 7 => {
+    match kind {
+        Kind::Sprite => {
             offset = sprite::MATRIX;
             clip_offset = sprite::CLIP;
             size = MATRIX_SIZE;
             // SAFETY: the native sprite clipping routine verified this initialized field.
-            let matrix = unsafe { operation.add(offset).cast::<NativeMatrix>().read_unaligned() };
+            let matrix = unsafe { source.add(offset).cast::<NativeMatrix>().read_unaligned() };
             let matrix = sites
                 .sprites
                 .project(tag, matrix, paint.transform, paint.device_scale)?;
             unsafe { projected.as_mut_ptr().cast::<NativeMatrix>().write_unaligned(matrix) };
         }
-        0 | 1 if sites.sprites.quads => {
+        Kind::Quad if sites.sprites.quads => {
             offset = sprite::QUAD_BOUNDS;
             clip_offset = sprite::QUAD_CLIP;
             size = size_of::<[f32; 4]>();
             // SAFETY: the native quad selector verified this initialized rectangle.
-            let bounds = unsafe { operation.add(offset).cast::<[f32; 4]>().read_unaligned() };
+            let bounds = unsafe { source.add(offset).cast::<[f32; 4]>().read_unaligned() };
             let rect = project_quad(bounds, paint)?;
             unsafe { projected.as_mut_ptr().cast::<[f32; 4]>().write_unaligned(rect) };
         }
-        _ => return None,
+        Kind::Quad => return None,
     }
     let header = unsafe { scene.add(sites.replay.operations).cast::<usize>() };
     let length = unsafe { header.add(2).read_unaligned() };
     let copy = copy.0.as_mut_ptr().cast::<u8>();
     // SAFETY: only an initialized paint field is read as bytes. The entire
-    // operation may contain native padding, so copy it as raw memory.
-    unsafe {
-        original
-            .as_mut_ptr()
-            .copy_from_nonoverlapping(operation.add(offset), size);
-        copy.copy_from_nonoverlapping(operation, OPERATION_SIZE);
-        copy.add(offset).copy_from_nonoverlapping(projected.as_ptr(), size);
-    }
+    // operation may contain native padding, so copy it as raw memory. The copy
+    // of a boxed quad points to the same box, which moves to insertion with it.
+    let target = unsafe {
+        original.as_mut_ptr().copy_from_nonoverlapping(source.add(offset), size);
+        copy.copy_from_nonoverlapping(operation, record.size());
+        let target = record.fields(copy, kind);
+        target.add(offset).copy_from_nonoverlapping(projected.as_ptr(), size);
+        target
+    };
     let mut capture = None;
     let clip = paint.clip.and_then(|boundary| {
         // SAFETY: the native clip selector verifies this initialized rectangle
         // for the same primitive tags as the projected geometry.
-        let original_clip = unsafe { operation.add(clip_offset).cast::<[f32; 4]>().read_unaligned() };
+        let original_clip = unsafe { source.add(clip_offset).cast::<[f32; 4]>().read_unaligned() };
         let exact = paint
             .replay_clip
             .and_then(|raw| raw.project(original_clip, boundary, paint))
@@ -446,7 +454,10 @@ unsafe fn prepare(scene: *mut u8, operation: *mut u8, copy: &mut Operation, site
                 .as_mut_ptr()
                 .cast::<[f32; 4]>()
                 .write_unaligned(projected_clip);
-            copy.add(clip_offset).cast::<[f32; 4]>().write_unaligned(projected_clip);
+            target
+                .add(clip_offset)
+                .cast::<[f32; 4]>()
+                .write_unaligned(projected_clip);
         }
         Some(CachedField {
             length,
@@ -482,7 +493,7 @@ fn project_quad(bounds: [f32; 4], paint: Paint) -> Option<[f32; 4]> {
     physical_transform(paint).bounds(bounds)
 }
 
-unsafe fn restore_cached(scene: *mut u8, operations: usize, cached: CachedField) -> bool {
+unsafe fn restore_cached(scene: *mut u8, operations: usize, record: Record, cached: CachedField) -> bool {
     // SAFETY: insertion returned while the same Scene remained borrowed.
     let header = unsafe { scene.add(operations).cast::<usize>() };
     let capacity = unsafe { header.read_unaligned() };
@@ -491,16 +502,23 @@ unsafe fn restore_cached(scene: *mut u8, operations: usize, cached: CachedField)
     if len != cached.length.saturating_add(1)
         || len > capacity
         || data.is_null()
-        || capacity > isize::MAX as usize / OPERATION_SIZE
+        || capacity > isize::MAX as usize / record.size()
     {
         return false;
     }
-    let record = unsafe { data.add(cached.length * OPERATION_SIZE) };
-    if unsafe { record.cast::<u64>().read_unaligned() } != cached.tag {
+    let appended = unsafe { data.add(cached.length * record.size()) };
+    let Some(kind) = record
+        .kind(cached.tag)
+        .filter(|_| unsafe { record.tag(appended) } == cached.tag)
+    else {
+        return false;
+    };
+    // SAFETY: a matching tag validates the same initialized field on the appended record.
+    let fields = unsafe { record.fields(appended, kind) };
+    if fields.is_null() {
         return false;
     }
-    // SAFETY: a matching tag validates the same initialized field on the appended record.
-    let slot = unsafe { std::slice::from_raw_parts_mut(record.add(cached.offset), cached.size) };
+    let slot = unsafe { std::slice::from_raw_parts_mut(fields.add(cached.offset), cached.size) };
     if slot != &cached.projected[..cached.size] {
         return false;
     }
@@ -517,7 +535,7 @@ unsafe extern "C-unwind" fn insert(scene: *mut u8, operation: *mut u8, caller: u
     let Some(sites) = SITES.get() else {
         return unsafe { original(scene, operation) };
     };
-    let mut colored = Operation([MaybeUninit::uninit(); OPERATION_SIZE]);
+    let mut colored = Operation([MaybeUninit::uninit(); Record::LARGEST]);
     let operation = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: insertion owns the verified operation and the caller identifies its painter.
         unsafe { sites.elements.apply(caller, scene, operation, &mut colored, sites) }
@@ -525,7 +543,7 @@ unsafe extern "C-unwind" fn insert(scene: *mut u8, operation: *mut u8, caller: u
     .ok()
     .flatten()
     .unwrap_or(operation);
-    let mut copy = Operation([MaybeUninit::uninit(); OPERATION_SIZE]);
+    let mut copy = Operation([MaybeUninit::uninit(); Record::LARGEST]);
     let Some(prepared) = (unsafe { prepare(scene, operation, &mut copy, sites) }) else {
         return unsafe { original(scene, operation) };
     };
@@ -535,10 +553,11 @@ unsafe extern "C-unwind" fn insert(scene: *mut u8, operation: *mut u8, caller: u
     // through the copied slot. The loader does not drop either representation.
     unsafe {
         let inserted = original(scene, copy.0.as_mut_ptr().cast());
-        let geometry_restored = restore_cached(scene, sites.replay.operations, prepared.geometry);
+        let (operations, record) = (sites.replay.operations, sites.sprites.record);
+        let geometry_restored = restore_cached(scene, operations, record, prepared.geometry);
         let clip_restored = prepared
             .clip
-            .is_none_or(|clip| restore_cached(scene, sites.replay.operations, clip));
+            .is_none_or(|clip| restore_cached(scene, operations, record, clip));
         if let Some((scope, clip)) = prepared.capture.filter(|_| geometry_restored && clip_restored) {
             cached::remember_clip(window, scope, index, clip);
         }
@@ -665,12 +684,13 @@ fn surface_transform_locates_native_paint_insertion() {
             continue;
         };
         let replay = Replay::locate(&image).unwrap_or_else(|| panic!("{fixture}: native paint replay unavailable"));
-        assert_eq!(
-            replay.operation_size, OPERATION_SIZE,
-            "{fixture}: unsupported paint record size"
-        );
         let sprites = sprite::SpritePaint::locate(&image, replay.entry)
             .unwrap_or_else(|| panic!("{fixture}: native sprite geometry unavailable"));
+        assert_eq!(
+            replay.operation_size,
+            sprites.record.size(),
+            "{fixture}: unsupported paint record size"
+        );
         crate::utils::arguments::forwards(&image, sprites.insertion, 2)
             .unwrap_or_else(|error| panic!("{fixture}: {}", error.describe("GPUI sprite insert")));
     }
@@ -680,25 +700,55 @@ fn surface_transform_locates_native_paint_insertion() {
 fn surface_transform_only_restores_sprites_appended_by_phoenix() {
     let old = [12; MATRIX_SIZE];
     let new = [34; MATRIX_SIZE];
-    let mut record = [0u8; OPERATION_SIZE];
-    record[..8].copy_from_slice(&6u64.to_ne_bytes());
-    record[sprite::MATRIX..sprite::MATRIX + MATRIX_SIZE].copy_from_slice(&new);
-    let mut scene = [1usize, record.as_mut_ptr() as usize, 0];
-    let cached = CachedField {
-        length: 0,
-        tag: 6,
-        offset: sprite::MATRIX,
-        size: MATRIX_SIZE,
-        original: old,
-        projected: new,
-    };
-    assert!(!unsafe { restore_cached(scene.as_mut_ptr().cast(), 0, CachedField { ..cached }) });
-    assert_eq!(scene[2], 0);
-    assert_eq!(record[sprite::MATRIX..sprite::MATRIX + MATRIX_SIZE], new);
+    for (layout, tag) in [
+        (Record::Wide, &6u64.to_ne_bytes()[..]),
+        (Record::Compact, &[0, 0, 0, 0, 6, 0, 0, 0][..]),
+    ] {
+        let mut record = [0u8; Record::LARGEST];
+        record[..8].copy_from_slice(tag);
+        record[sprite::MATRIX..sprite::MATRIX + MATRIX_SIZE].copy_from_slice(&new);
+        let mut scene = [1usize, record.as_mut_ptr() as usize, 0];
+        let cached = CachedField {
+            length: 0,
+            tag: 6,
+            offset: sprite::MATRIX,
+            size: MATRIX_SIZE,
+            original: old,
+            projected: new,
+        };
+        assert!(!unsafe { restore_cached(scene.as_mut_ptr().cast(), 0, layout, CachedField { ..cached }) });
+        assert_eq!(scene[2], 0);
+        assert_eq!(record[sprite::MATRIX..sprite::MATRIX + MATRIX_SIZE], new);
 
-    scene[2] = 1;
-    assert!(unsafe { restore_cached(scene.as_mut_ptr().cast(), 0, cached) });
-    assert_eq!(record[sprite::MATRIX..sprite::MATRIX + MATRIX_SIZE], old);
+        scene[2] = 1;
+        assert!(unsafe { restore_cached(scene.as_mut_ptr().cast(), 0, layout, cached) });
+        assert_eq!(record[sprite::MATRIX..sprite::MATRIX + MATRIX_SIZE], old);
+    }
+}
+
+#[test]
+fn surface_transform_restores_a_boxed_quad_in_its_box() {
+    let mut quad = [91u8; 256];
+    quad[sprite::QUAD_BOUNDS..sprite::QUAD_BOUNDS + 16].fill(34);
+    let mut records = [[7u8; 160]; 2];
+    records[1][4..8].copy_from_slice(&9u32.to_ne_bytes());
+    records[1][8..16].copy_from_slice(&(quad.as_mut_ptr() as usize).to_ne_bytes());
+    let before = records;
+    let mut scene = [2usize, records.as_mut_ptr() as usize, 2];
+    let cached = CachedField {
+        length: 1,
+        tag: 9,
+        offset: sprite::QUAD_BOUNDS,
+        size: 16,
+        original: [12; MATRIX_SIZE],
+        projected: [34; MATRIX_SIZE],
+    };
+    // SAFETY: the test owns the records and the box the second one points to.
+    assert!(unsafe { restore_cached(scene.as_mut_ptr().cast(), 0, Record::Compact, cached) });
+    assert_eq!(quad[sprite::QUAD_BOUNDS..sprite::QUAD_BOUNDS + 16], [12; 16]);
+    assert!(quad[..sprite::QUAD_BOUNDS].iter().all(|&byte| byte == 91));
+    assert!(quad[sprite::QUAD_BOUNDS + 16..].iter().all(|&byte| byte == 91));
+    assert_eq!(records, before);
 }
 
 #[test]
@@ -726,13 +776,13 @@ fn surface_transform_projects_native_quad_bounds_at_device_scale() {
         original: [12; MATRIX_SIZE],
         projected: [34; MATRIX_SIZE],
     };
-    let mut record = [0u8; OPERATION_SIZE];
+    let mut record = [0u8; Record::LARGEST];
     record[..8].copy_from_slice(&1u64.to_ne_bytes());
     record[sprite::QUAD_BOUNDS..sprite::QUAD_BOUNDS + 16].fill(34);
     record[sprite::QUAD_BOUNDS + 16..].fill(91);
     let mut scene = [1usize, record.as_mut_ptr() as usize, 1];
     // SAFETY: the test provides the append record and a matching cache field.
-    unsafe { restore_cached(scene.as_mut_ptr().cast(), 0, cached) };
+    unsafe { restore_cached(scene.as_mut_ptr().cast(), 0, Record::Wide, cached) };
     assert_eq!(record[sprite::QUAD_BOUNDS..sprite::QUAD_BOUNDS + 16], [12; 16]);
     assert!(record[sprite::QUAD_BOUNDS + 16..].iter().all(|&byte| byte == 91));
 }

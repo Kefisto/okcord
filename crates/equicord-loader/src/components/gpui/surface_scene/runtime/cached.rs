@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{Affine, Hook, Image, OPERATION_SIZE, PAINT, PaintScope, RawClip, SITES, Sites, paint_for};
+use super::{Affine, Hook, Image, PAINT, PaintScope, RawClip, SITES, Sites, paint_for};
 
 use crate::components::gpui::{
     surface_animation,
@@ -240,7 +240,7 @@ impl Operations {
                 header.add(2).read_unaligned(),
             )
         };
-        (len <= capacity && capacity <= isize::MAX as usize / OPERATION_SIZE && !buffer.is_null())
+        (len <= capacity && capacity <= isize::MAX as usize / sites.sprites.record.size() && !buffer.is_null())
             .then_some(Self { len, buffer })
     }
 }

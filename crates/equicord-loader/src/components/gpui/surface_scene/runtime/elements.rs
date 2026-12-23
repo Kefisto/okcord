@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iced_x86::{Mnemonic, OpKind, Register};
 
-use super::{Image, Ins, OPERATION_SIZE, Operation, locate};
+use super::{Image, Ins, Operation, Record, locate};
 use crate::components::gpui::{
     surface_css::{self, Part},
     surface_resolver::x64_function,
@@ -15,7 +15,7 @@ pub(super) struct Sites {
 }
 
 impl Sites {
-    pub(super) fn locate(image: &Image, insertion: usize) -> Self {
+    pub(super) fn locate(image: &Image, insertion: usize, record: Record) -> Self {
         let args = locate::abi(image).0;
         let atlas = image.find(b"the atlas built no tile");
         let mut calls = Vec::new();
@@ -120,11 +120,13 @@ impl Sites {
                         && i.memory_size().size() == size
                 })
             };
+            let (at_tag, width) = record.tag_field();
             let tag = |value| {
-                stores(0, 8).any(|i| {
+                // The store of a compact tag can clear the field behind it too.
+                stores(at_tag as u64, width).chain(stores(at_tag as u64, 8)).any(|i| {
                     i.mnemonic() == Mnemonic::Mov
-                        && i.op1_kind() == OpKind::Immediate32to64
-                        && i.immediate32to64() == value
+                        && matches!(i.op1_kind(), OpKind::Immediate32 | OpKind::Immediate32to64)
+                        && i.immediate(1) == value
                 })
             };
             let part = if tag(6)
@@ -175,11 +177,12 @@ impl Sites {
         let out = copy.0.as_mut_ptr().cast::<u8>();
         // SAFETY: the matched painter passes an owned scene record. Only its verified color or corner slots are initialized floats.
         unsafe {
-            let tag = operation.cast::<u64>().read_unaligned();
+            let record = sites.sprites.record;
+            let tag = record.tag(operation);
             if !matches!((part, tag), (Part::Text, 6 | 7) | (Part::Icon, 6) | (Part::Image, 8)) {
                 return None;
             }
-            out.copy_from_nonoverlapping(operation, OPERATION_SIZE);
+            out.copy_from_nonoverlapping(operation, record.size());
             if part == Part::Image {
                 let window = (scene as usize).checked_sub(sites.replay.next_scene)?;
                 let scale = ((window + sites.scale) as *const f32).read_unaligned();
@@ -389,9 +392,13 @@ fn scene_callers_distinguish_glyphs_icons_and_images() {
             continue;
         };
         let replay = super::Replay::locate(&image).unwrap();
-        assert_eq!(replay.operation_size, OPERATION_SIZE, "{fixture} paint record size");
         let sprites = super::sprite::SpritePaint::locate(&image, replay.entry).unwrap();
-        let sites = Sites::locate(&image, sprites.insertion);
+        assert_eq!(
+            replay.operation_size,
+            sprites.record.size(),
+            "{fixture} paint record size"
+        );
+        let sites = Sites::locate(&image, sprites.insertion, sprites.record);
         assert!(quad_painter(&image, sprites.insertion, super::window_scale(&image).unwrap()).is_some());
         for (part, expected) in [(Part::Text, 1), (Part::Icon, 2), (Part::Image, 1)] {
             assert_eq!(
