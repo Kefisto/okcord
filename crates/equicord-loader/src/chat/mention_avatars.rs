@@ -1,6 +1,7 @@
-//! The avatar in front of a user's mention and the icon behind a role's. Phoenix draws a custom emoji in a message as an inline item that names the
-//! emoji by its id, and asks one function for the address of its picture. The avatar is such an item under the user's
-//! id, and that function answers with the avatar for it. No emoji has the id of a user or a role.
+//! The avatar in front of a user's mention and the icon behind a role's. Phoenix draws a custom emoji in a message as an
+//! inline item that names the emoji by its id, and asks one function for the address of its picture. The avatar is such
+//! an item under the user's id, and that function answers with the avatar for it. No emoji has the id of a user or a
+//! role.
 //!
 //! Adapted from PhoeCord (GPL-3.0-or-later).
 
@@ -89,13 +90,16 @@ fn item_of(guild: u64, user: u64, avatar: Option<&str>) -> (u64, Option<String>)
     (user ^ guild.rotate_left(21), Some(address))
 }
 
-fn keep(id: u64, address: impl FnOnce() -> String) {
+fn keep(id: u64, address: Option<String>, otherwise: impl FnOnce() -> String) {
     let mut avatars = AVATARS.lock().unwrap_or_else(|error| error.into_inner());
     let avatars = avatars.get_or_insert_default();
     if avatars.len() >= MOST_USERS {
         avatars.clear();
     }
-    avatars.entry(id).or_insert_with(address);
+    match address {
+        Some(address) => _ = avatars.insert(id, address),
+        None => _ = avatars.entry(id).or_insert_with(otherwise),
+    }
 }
 
 /// Puts the avatar of a mentioned user into the text that is being built.
@@ -108,7 +112,7 @@ pub(super) unsafe fn before_mention(builder: usize, guild: u64, user: u64, style
         return;
     }
     let (id, own) = item_of(guild, user, super::roles::member_avatar(guild, user).as_deref());
-    keep(id, || own.unwrap_or_else(|| avatar(user)));
+    keep(id, own, || avatar(user));
     // SAFETY: the caller's promise.
     unsafe { push_picture(builder, id, style) };
 }
@@ -137,7 +141,7 @@ pub(super) unsafe fn after_role(builder: usize, guild: u64, role: u64, style: *c
         icons.get(&role).cloned().flatten()
     };
     if let Some(icon) = icon {
-        keep(role, || icon);
+        keep(role, Some(icon), String::new);
         // SAFETY: the caller's promise.
         unsafe { push_picture(builder, role, style) };
     }
