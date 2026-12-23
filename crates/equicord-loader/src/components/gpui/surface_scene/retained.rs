@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use iced_x86::{Mnemonic, OpKind};
+use iced_x86::{Instruction, Mnemonic, OpKind};
 
 use super::{Image, x64_function};
 
@@ -80,24 +80,40 @@ fn shortcuts(image: &Image, replay: usize) -> Result<BTreeSet<usize>, String> {
     }) {
         return Err(format!("{SWITCH} is not initialized by replay"));
     }
-    Ok(code
-        .iter()
-        .filter(|ins| {
-            ins.mnemonic() == Mnemonic::Test
-                && ins.is_ip_rel_memory_operand()
-                && ins.memory_size().size() == 1
-                && ins.op1_kind() == OpKind::Immediate8
-        })
-        .filter_map(|ins| {
-            let byte = (ins.ip_rel_memory_address() as usize).checked_sub(switches)?;
-            (byte < LOCK_STATE).then_some((byte, ins.immediate8()))
-        })
-        .flat_map(|(byte, bits)| {
-            (0..8)
-                .filter(move |bit| bits & (1 << bit) != 0)
-                .map(move |bit| byte * 8 + bit)
-        })
-        .collect())
+    let mut numbers = BTreeSet::new();
+    for (at, ins) in code.iter().enumerate() {
+        if ins.mnemonic() == Mnemonic::Lea || !ins.is_ip_rel_memory_operand() {
+            continue;
+        }
+        let Some(byte) = (ins.ip_rel_memory_address() as usize)
+            .checked_sub(switches)
+            .filter(|&byte| byte < LOCK_STATE)
+        else {
+            continue;
+        };
+        // One shortcut left on is enough to lose transforms, so every read has to give its number.
+        let bits =
+            tested_bits(ins, code.get(at + 1)).ok_or_else(|| format!("replay reads {SWITCH} in an unknown form"))?;
+        numbers.extend((0..8).filter(|bit| bits & (1 << bit) != 0).map(|bit| byte * 8 + bit));
+    }
+    if numbers.is_empty() {
+        return Err(format!("replay asks for no number of {SWITCH}"));
+    }
+    Ok(numbers)
+}
+
+/// The bits asked for in a byte of the switches, which is tested in place or loaded and then masked.
+fn tested_bits(read: &Instruction, next: Option<&Instruction>) -> Option<u64> {
+    let test = match read.mnemonic() {
+        Mnemonic::Test => read,
+        Mnemonic::Movzx => next.filter(|next| {
+            matches!(next.mnemonic(), Mnemonic::And | Mnemonic::Test)
+                && next.op0_register().full_register() == read.op0_register().full_register()
+        })?,
+        _ => return None,
+    };
+    (read.memory_size().size() == 1 && matches!(test.op1_kind(), OpKind::Immediate8 | OpKind::Immediate8to32))
+        .then(|| test.immediate(1) & 0xff)
 }
 
 #[test]
