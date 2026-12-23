@@ -2231,7 +2231,11 @@ fn remove_modal_plugin() {
     let plugin = *MODAL_PLUGIN.lock().unwrap_or_else(|err| err.into_inner());
     if let Some(entry) = plugin.and_then(user_plugins::entry) {
         install::remove(&entry.file);
-        crate::components::gpui::close_view_modal();
+        // The question on top of the plugin's page has to be gone first, a close takes the topmost one.
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            crate::components::gpui::close_view_modal();
+        });
     }
 }
 
@@ -2369,7 +2373,7 @@ fn user_plugin_footer(g: &Gpui, plugin: &'static Plugin) -> Div {
 
 pub(crate) fn modal(g: &Gpui, name: &str) -> Div {
     let Some(plugin) = plugins::all().into_iter().find(|plugin| plugin.name == name) else {
-        return g.div();
+        return g.text("This plugin is no longer installed.", 14.0, 0.0, MUTED);
     };
     *MODAL_PLUGIN.lock().unwrap_or_else(|err| err.into_inner()) = Some(plugin.name);
     let mut about = g.child(g.stack(8.0), g.text(plugin.description, 16.0, 0.0, TEXT));
