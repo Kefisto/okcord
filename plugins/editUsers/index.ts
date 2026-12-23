@@ -382,7 +382,9 @@ function openUserEditModal(userId: string): void {
             tab = badKind;
             return false;
         }
-        const users = settings.store.users ??= {};
+        settings.store.users ??= {};
+        // Read back, only what comes out of the store is saved when it changes.
+        const users = settings.store.users;
         if (Object.values(next).some(Boolean)) users[userId] = next;
         else delete users[userId];
         const saved = Object.keys(images).length ? saveImages(userId, images) : Promise.resolve();
