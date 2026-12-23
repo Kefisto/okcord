@@ -2566,6 +2566,52 @@ pub(crate) mod testing {
     use super::Image;
     use std::io::{Read, Seek, SeekFrom};
 
+    const GUARD_CHECK: usize = 0x70;
+    const GUARD_DISPATCH: usize = 0x78;
+
+    /// Where Windows puts its own control flow guard dispatch, over the `jmp rax` the linker left there.
+    pub fn guard_dispatch_slot(image: &Image) -> Option<usize> {
+        guard_slot(image, GUARD_DISPATCH)
+    }
+
+    fn guard_slot(image: &Image, field: usize) -> Option<usize> {
+        let u32_at = |at| image.read_uint(at, 4);
+        let pe = image.base.checked_add(u32_at(image.base + 0x3c)?)?;
+        if image.read(pe, 4)? != b"PE\0\0" || image.read(pe + 24, 2)? != [0x0b, 0x02] {
+            return None;
+        }
+        let directory = pe + 24 + 112 + 10 * 8;
+        let rva = u32_at(directory)?;
+        if rva == 0 || u32_at(directory + 4)? < 0x80 {
+            return None;
+        }
+        let config = image.base.checked_add(rva)?;
+        if u32_at(config)? < 0x80 {
+            return None;
+        }
+        let slot = image.read_uint(config + field, 8)?;
+        image.read(slot, 8)?;
+        Some(slot)
+    }
+
+    /// The slots Windows fills when it loads the image: the imports and the control flow guard functions.
+    fn slots_windows_fills(image: &Image) -> Vec<usize> {
+        const DESCRIPTOR: usize = 20;
+        let int = |at, len| image.read_uint(at, len).unwrap();
+        let imports = image.base + int(image.base + int(image.base + 0x3c, 4) + 24 + 112 + 8, 4);
+        let mut slots: Vec<usize> = guard_slot(image, GUARD_CHECK)
+            .into_iter()
+            .chain(guard_dispatch_slot(image))
+            .collect();
+        for first in (0..)
+            .map(|index| int(imports + index * DESCRIPTOR + 16, 4))
+            .take_while(|&first| first != 0)
+        {
+            slots.extend((image.base + first..).step_by(8).take_while(|&slot| int(slot, 8) != 0));
+        }
+        slots
+    }
+
     pub fn load(variable: &str) -> Option<(Vec<u64>, Image)> {
         let Ok(path) = std::env::var(variable) else {
             println!("{variable} is not set, skipping");
@@ -2691,6 +2737,14 @@ pub(crate) mod testing {
                         slot += (raw >> 51 & 0xfff) * 4;
                     }
                 }
+            }
+        }
+        if head.starts_with(b"MZ") {
+            // The file has names and a `jmp rax` where a running Phoenix has addresses in the libraries of Windows.
+            const LIBRARIES: usize = 0x7ffd_1000_0000;
+            for (index, slot) in slots_windows_fills(&Image::loaded(base, size)).into_iter().enumerate() {
+                let filled = LIBRARIES + index * 0x10;
+                bytes[slot - base..slot - base + 8].copy_from_slice(&filled.to_le_bytes());
             }
         }
         Some((memory, Image::loaded(base, size)))

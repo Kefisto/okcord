@@ -136,9 +136,7 @@ impl Report {
     }
 }
 
-// Every hook that goes into Phoenix's code before it runs, in order. Each answers with its status line.
-fn install_hooks(host: &Option<Image>) -> Vec<String> {
-    let mut status = Report(Vec::new());
+fn install_hooks(host: &Option<Image>, status: &mut Report) {
     status.push(
         host.as_ref()
             .map_or_else(|| "gateway: host image not found".to_owned(), patches::gateway::install),
@@ -343,22 +341,16 @@ fn install_hooks(host: &Option<Image>) -> Vec<String> {
     if let Some(image) = host.as_ref() {
         status.push(crate::plugin_api::server_list::install_rail_fit(image));
     }
-    status.0
 }
 
-fn on_attach() {
-    let attach_started = Instant::now();
-    let host = Image::host();
-    let answers = host.as_ref().map(restore_answers);
-    plugins::register_native();
-    let mut status = vec![
+type SettingsInstall = Option<Result<components::settings::Installed, String>>;
+
+// Everything that goes into Phoenix's code before it runs, in order. Each answers with its status line.
+fn install_all(host: &Option<Image>, status: &mut Report) -> SettingsInstall {
+    status.push(
         host.as_ref()
             .map_or_else(|| "gate: host image not found".to_owned(), patches::gate::open),
-    ];
-    status.extend(answers.iter().map(|answers| match answers {
-        Ok((_, restored)) => restored.clone(),
-        Err(off) => off.clone(),
-    }));
+    );
     status.extend(host.as_ref().map(bridge::patch_builtins).unwrap_or_default());
     #[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64")))]
     if plugins::devtools::PLUGIN.enabled() {
@@ -367,9 +359,8 @@ fn on_attach() {
             plugins::devtools::enable,
         ));
     }
-    status.extend(install_hooks(&host));
+    install_hooks(host, status);
     // Install the sidebar before Phoenix can open settings.
-    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let settings = host.as_ref().map(components::settings::install);
     #[cfg(all(windows, target_arch = "x86_64"))]
     if let Some(image) = host.as_ref() {
@@ -389,8 +380,7 @@ fn on_attach() {
             Err(error) => format!("surface classes: native inline style resolver unavailable, {error}"),
         });
     }
-    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-    if let (Some(host), Some(Ok(_))) = (&host, &settings) {
+    if let (Some(host), Some(Ok(_))) = (host, &settings) {
         status.push(components::artwork::install(host));
     }
     #[cfg(target_os = "linux")]
@@ -400,9 +390,23 @@ fn on_attach() {
         || "global shortcuts: host image not found".to_owned(),
         patches::global_shortcuts::install,
     ));
-    if let (Some(host), true) = (&host, plugins::build_expiry::PLUGIN.enabled()) {
+    if let (Some(host), true) = (host, plugins::build_expiry::PLUGIN.enabled()) {
         status.push(plugins::build_expiry::disable(host));
     }
+    settings
+}
+
+fn on_attach() {
+    let attach_started = Instant::now();
+    let host = Image::host();
+    let answers = host.as_ref().map(restore_answers);
+    plugins::register_native();
+    let mut status = Report(Vec::new());
+    status.extend(answers.iter().map(|answers| match answers {
+        Ok((_, restored)) => restored.clone(),
+        Err(off) => off.clone(),
+    }));
+    let settings = install_all(&host, &mut status);
     let mut timings = StartupTimings::new(attach_started.elapsed());
     std::thread::spawn(move || {
         if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
@@ -418,7 +422,7 @@ fn on_attach() {
                 std::env::consts::OS,
                 std::env::consts::ARCH
             ));
-            for line in status {
+            for line in status.0 {
                 log(&line);
             }
             timings.run(StartupStep::HookSelfTest, || log(&utils::hook::self_test()));
@@ -1062,6 +1066,12 @@ mod log_tests {
 mod install_tests {
     const VARIABLE: &str = "EQUICORD_TEST_PE";
     const ALONE: &str = "install_tests::installs_every_hook_into_a_mapped_image";
+    const REFUSED: [&str; 5] = [" off (", ": off,", "unavailable", "not found", "not unique"];
+    /// What the canary build is known to go without.
+    const KNOWN: [&str; 2] = [
+        "banner: using title bar overlay",
+        "NoPendingCount: friend requests count not found",
+    ];
 
     // Hooks and natives are set once per process, so the installs run in one of their own.
     #[test]
@@ -1077,7 +1087,12 @@ mod install_tests {
         println!("{text}{}", String::from_utf8_lossy(&output.stderr));
         assert!(output.status.success() && text.contains("1 passed"));
         // A locator can pass its own test and still refuse here, once another hook rewrote code it reads.
-        let refused: Vec<&str> = text.lines().filter(|line| line.contains(" off (")).collect();
+        let refused: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("install| "))
+            .filter(|line| REFUSED.iter().any(|word| line.contains(word)))
+            .filter(|line| !KNOWN.iter().any(|known| line.starts_with(known)))
+            .collect();
         assert!(refused.is_empty(), "{refused:#?}");
     }
 
@@ -1089,7 +1104,7 @@ mod install_tests {
         let answers = std::env::var_os("EQUICORD_HOME").map(|_| super::restore_answers(&image));
         let host = Some(image);
         let started = std::time::Instant::now();
-        super::install_hooks(&host);
+        let settings = super::install_all(&host, &mut super::Report(Vec::new()));
         println!("installed in {:?}", started.elapsed());
         if let Some(Ok((path, restored))) = &answers {
             println!(
@@ -1097,7 +1112,12 @@ mod install_tests {
                 super::save_answers(host.as_ref().unwrap(), path)
             );
         }
-        let settings = host.as_ref().map(crate::components::settings::install);
-        println!("install| settings ok {}", matches!(settings, Some(Ok(_))));
+        println!(
+            "install| {}",
+            match settings.unwrap() {
+                Ok(installed) => installed.status,
+                Err(refused) => format!("settings: off ({refused})"),
+            }
+        );
     }
 }
