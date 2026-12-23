@@ -500,6 +500,7 @@ pub fn inbound(frame: &[u8]) -> Option<Dispatch> {
     let peeked = peek_top_level_event(frame);
     if peeked == Some(Some("READY")) {
         // It comes once, and what a plugin changes in it cannot be made up for later.
+        LOGGED_IN.store(true, Ordering::Relaxed);
         crate::bridge::wait_for_plugins();
     }
     let entries_empty = ENTRIES_COUNT.load(Ordering::Acquire) == 0;
@@ -630,6 +631,21 @@ pub fn has_outbound_listeners() -> bool {
     OUTBOUND_COUNT.load(Ordering::Acquire) != 0
 }
 
+/// Whether this process saw the data of a login.
+static LOGGED_IN: AtomicBool = AtomicBool::new(false);
+
+/// Phoenix resumes the session of its last run when that ended a moment ago, and then no login data comes. A session
+/// Discord does not know makes it log in anew.
+fn resuming_nothing(resume: &str) -> Option<String> {
+    if LOGGED_IN.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut data: Value = serde_json::from_str(resume).ok()?;
+    *data.get_mut("session_id")? = "0".repeat(32).into();
+    log("gateway: logs in anew, so plugins get the data of the session");
+    Some(data.to_string())
+}
+
 /// Phoenix names the servers it has in its cache when it logs in, and then Discord leaves out their names, roles and
 /// channels. The plugins have no such cache, so it asks for whole servers. None when nothing is left out.
 fn asking_for_whole_guilds(identify: &str) -> Option<String> {
@@ -708,14 +724,16 @@ pub fn outbound(frame: &[u8]) -> Option<OutboundDispatch> {
     let key = format!("equicord:out:{name}");
     let handlers = outbound_handlers(&key);
     let d_raw = envelope.get("d").map_or("null", |raw| raw.get());
-    let whole = (op == GatewayOp::Identify as u8)
-        .then(|| asking_for_whole_guilds(d_raw))
-        .flatten();
-    if handlers.is_empty() && whole.is_none() {
+    let own = match GatewayOp::from_code(op) {
+        Some(GatewayOp::Identify) => asking_for_whole_guilds(d_raw),
+        Some(GatewayOp::Resume) => resuming_nothing(d_raw),
+        _ => None,
+    };
+    if handlers.is_empty() && own.is_none() {
         return None;
     }
-    let mut changed = whole.is_some();
-    let mut current_d = whole.unwrap_or_else(|| d_raw.to_owned());
+    let mut changed = own.is_some();
+    let mut current_d = own.unwrap_or_else(|| d_raw.to_owned());
     let mut after = Vec::new();
     let make_payload = |d: &str| format!(r#"{{"op":{op},"name":"{name}","d":{d}}}"#);
 
@@ -790,6 +808,21 @@ mod tests {
         assert_eq!(whole["d"]["client_state"]["highest_last_message_id"], "0");
         assert_eq!(whole["d"]["capabilities"], 5);
         assert!(sent(json!({})).is_none());
+    }
+
+    #[test]
+    fn the_session_of_the_last_run_is_not_resumed() {
+        let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let frame = json!({ "op": 6, "d": { "token": "t", "session_id": "abc", "seq": 5 } }).to_string();
+        LOGGED_IN.store(false, Ordering::Relaxed);
+        let Some(OutboundVerdict::Replace(next)) = outbound(frame.as_bytes()).map(|dispatch| dispatch.verdict) else {
+            panic!("the session is resumed");
+        };
+        let next: Value = serde_json::from_str(&next).unwrap();
+        assert_eq!(next["d"]["session_id"], "0".repeat(32));
+        assert_eq!(next["d"]["token"], "t");
+        LOGGED_IN.store(true, Ordering::Relaxed);
+        assert!(outbound(frame.as_bytes()).is_none());
     }
 
     #[test]

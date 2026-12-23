@@ -411,6 +411,7 @@ fn on_attach() {
     }));
     let settings = install_all(&host, &mut status);
     let mut timings = StartupTimings::new(attach_started.elapsed());
+    bridge::expect_plugins(true);
     std::thread::spawn(move || {
         if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             #[cfg(all(windows, target_arch = "x86_64"))]
@@ -505,6 +506,7 @@ fn on_attach() {
         })) {
             let why = panic_text(panic.as_ref());
             log(&format!("startup thread stopped by a panic: {why}"));
+            bridge::expect_plugins(false);
         }
     });
 }

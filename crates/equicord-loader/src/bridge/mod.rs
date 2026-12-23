@@ -33,7 +33,7 @@ include!(concat!(env!("OUT_DIR"), "/builtin.rs"));
 // One-time multi-megabyte session bootstrap payloads (READY / READY_SUPPLEMENTAL) need more
 // headroom for JSON parse/stringify across plugins than hot-path message events.
 const BEFORE_LIMIT: Duration = Duration::from_millis(100);
-const READY_BEFORE_LIMIT: Duration = Duration::from_millis(1500);
+const READY_BEFORE_LIMIT: Duration = Duration::from_secs(5);
 const LOADING_LIMIT: Duration = Duration::from_secs(15);
 
 pub(crate) fn b64_decode(s: &str) -> Vec<u8> {
@@ -406,8 +406,13 @@ fn after_taken() {
 }
 
 static STALLED: AtomicBool = AtomicBool::new(false);
-/// Whether the JS thread is still loading plugins, and answers nothing.
+/// Whether plugins are still to come or loading, and answer nothing.
 static LOADING: AtomicBool = AtomicBool::new(false);
+
+/// Phoenix already logs in while the loader starts the plugins.
+pub(crate) fn expect_plugins(coming: bool) {
+    LOADING.store(coming, Ordering::Release);
+}
 
 /// Blocks while plugins load, for the event that comes once and may come first.
 pub(crate) fn wait_for_plugins() {
@@ -453,11 +458,13 @@ pub(crate) fn dispatch_input_notification(event: &str) {
 }
 
 fn ask(event: &str, data: &str) -> Verdict {
-    if STALLED.load(Ordering::Relaxed) || LOADING.load(Ordering::Acquire) {
+    let limit = before_limit(event);
+    // The JS thread is often still busy with starting plugins when the session data comes.
+    let stalled = STALLED.load(Ordering::Relaxed) && limit == BEFORE_LIMIT;
+    if stalled || LOADING.load(Ordering::Acquire) {
         return Verdict::Pass;
     }
     let (reply, answer) = sync_channel(1);
-    let limit = before_limit(event);
     let deadline = Instant::now() + limit;
     if !send_priority(Task::Before {
         event: event.to_owned(),
@@ -820,7 +827,7 @@ struct Loading;
 
 impl Drop for Loading {
     fn drop(&mut self) {
-        LOADING.store(false, Ordering::Release);
+        expect_plugins(false);
     }
 }
 
@@ -836,7 +843,7 @@ pub fn start() {
     settings_model::on_change(|key| {
         send_priority(Task::Setting(key.to_owned()));
     });
-    LOADING.store(true, Ordering::Release);
+    expect_plugins(true);
     let spawned = std::thread::Builder::new()
         .name("equicord-js".to_owned())
         .stack_size(2 << 20)
@@ -888,7 +895,7 @@ pub fn start() {
             engine.run_prioritized(&high_tasks, &tasks);
         });
     if let Err(err) = spawned {
-        LOADING.store(false, Ordering::Release);
+        expect_plugins(false);
         log(&format!("plugins: the JS thread could not start: {err}"));
     }
 }
