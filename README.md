@@ -7,18 +7,18 @@ Vencord's plugins for **Discord Phoenix**, Discord's native desktop client writt
 Phoenix has no Electron and no JavaScript, so Vencord does not run on it. This is a fork of [Equicord 2](https://github.com/Equicord/Equicord-2), a mod loader for Phoenix, that brings Vencord's own plugins to what they did on the old client. It is not affiliated with Vencord, Equicord or Discord.
 
 > [!WARNING]
-> **Early.** It starts and draws its settings in a live Discord, but the plugins were mostly checked offline, against a copy of the real `Discord.exe` (stable 2.0.101989). Expect bugs and crashes, and use a spare account.
+> **Early.** 158 plugins run together in a live Discord on Windows, and about fifty were tried there by hand. The rest only passed tests against a copy of the real `Discord.exe` (stable 2.0.101989). Expect bugs, and use a spare account.
 
 ## What works
 
 | Of Vencord's 168 plugins | Count |
 | --- | --- |
-| Full | 103 |
-| Partial, a detail is missing | 52 |
+| Full | 113 |
+| Partial, a detail is missing | 42 |
 | Not possible in Phoenix | 5 |
 | Only for the website, Vesktop or plugin developers | 8 |
 
-[docs/vencord-parity.md](docs/vencord-parity.md) lists every plugin and what is missing. "Full" is judged by reading the original and by offline tests.
+[docs/vencord-parity.md](docs/vencord-parity.md) lists every plugin and what is missing. "Full" is judged by reading the original, by tests and for some by trying them.
 
 Windows x64 comes first. Linux x64 is experimental: it starts and draws, but plugins that change a message before it is sent do nothing there yet, since Phoenix sends it through code the loader does not hook. macOS is untested.
 
@@ -26,6 +26,8 @@ Added to Equicord 2:
 
 - Plugins can change messages from history, search and pins, and profiles, before Phoenix reads them (`rewriteHistory`, `onProfileResponse`).
 - Native hooks for name and mention colors, typing, reactions, replies, pinned DMs, picture addresses, a zoom lens, voice messages and more.
+- Plugins see the whole login: the loader makes Discord wait until they run and asks for the servers in full.
+- The menus get their plugin entries in every language Discord has, not only in English.
 - SpotifyControls and oneko.
 - A small settings sync server, [cloud/](cloud/README.md), that Vencord can use too.
 - A test that installs all hooks together into a mapped `Discord.exe`, since a locator can pass alone and still fail once another hook changed the code it reads.
@@ -65,7 +67,7 @@ The log on Linux is `~/.local/share/okcord/okcord.log`. The updater inside the m
 
 Плагины Vencord для нового Discord на Rust (Phoenix). Скачать: [okcord-win-x64.zip](https://github.com/Kefisto/okcord/releases/latest), распаковать, закрыть Discord и запустить `try-once.bat`, а если всё нравится, `install.bat`. Убрать мод: `uninstall.bat`.
 
-Форк Equicord 2, к командам Vencord, Equicord и Discord отношения не имеет. В живом Discord запускается, но большинство плагинов проверено только без него, поэтому бери запасной аккаунт. Полностью готовы 103 плагина из 168, остальное расписано в [docs/vencord-parity.md](docs/vencord-parity.md). Баги пиши сюда, а не в Equicord.
+Форк Equicord 2, к командам Vencord, Equicord и Discord отношения не имеет. В живом Discord вместе работают 158 плагинов, около пятидесяти проверены руками, остальные только тестами, поэтому бери запасной аккаунт. Полностью готовы 113 плагинов из 168, остальное расписано в [docs/vencord-parity.md](docs/vencord-parity.md). Баги пиши сюда, а не в Equicord.
 
 ## Disclaimer
 
