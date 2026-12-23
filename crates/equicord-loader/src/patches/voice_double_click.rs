@@ -87,8 +87,8 @@ fn vocal(image: &Image, function: (usize, usize)) -> Option<(usize, usize)> {
 /// How `function` asks whether `client` is in the call of the channel it opens, when it skips that unless its third
 /// argument is set. `State` drops a bool that is copied as 32 bits, so the registers that hold it are kept here.
 fn asks_before_joining(image: &Image, function: (usize, usize), client: usize, voice: &[usize]) -> Option<usize> {
-    let third = flow::argument_registers(Abi::Win64)[2].bit();
-    let (mut may_join, mut tested, mut skipped_to) = (third, false, None);
+    let mut may_join = flow::argument_registers(Abi::Win64)[2].bit();
+    let (mut tested, mut skipped_to) = (false, None);
     flow::walk(image, function.0, function.1, |insn, state| {
         match insn.op {
             Op::Branch(target) if tested && insn.condition == Some(Condition::Flags(Cond::Equal)) => {
@@ -102,7 +102,7 @@ fn asks_before_joining(image: &Image, function: (usize, usize), client: usize, v
             {
                 return ControlFlow::Break(callee);
             }
-            Op::Call(_) => may_join &= !third,
+            Op::Call(_) => may_join &= flow::preserved(Abi::Win64),
             _ => {}
         }
         tested = matches!(insn.op, Op::Compare { lhs: Operand::Reg(lhs), rhs: Operand::Reg(rhs) }
@@ -116,7 +116,13 @@ fn asks_before_joining(image: &Image, function: (usize, usize), client: usize, v
     })
 }
 
-/// The one function that lets `navigation` join. All others have to forbid it, or a click could not be told from them.
+/// Whether something takes the address of `function`, so its callers are not all known.
+fn has_unseen_callers(image: &Image, function: usize) -> bool {
+    !image.lea_refs(function).is_empty() || !image.pointer_refs(function).is_empty()
+}
+
+/// The one function that lets `navigation` join. All others have to forbid it, and only the row listener may call it,
+/// or a click could not be told from them.
 fn open_row(image: &Image, navigation: usize) -> Result<usize, String> {
     let sites = image.callers(navigation);
     let mut functions: Vec<(usize, usize)> = sites.iter().filter_map(|&site| image.function_bounds(site)).collect();
@@ -135,14 +141,16 @@ fn open_row(image: &Image, navigation: usize) -> Result<usize, String> {
             ControlFlow::Continue(())
         });
     }
-    match joining[..] {
-        [row] if forbidding + 1 == sites.len() => Ok(row),
-        _ => Err(format!(
-            "row click not unique ({} of {} callers may join, {forbidding} may not)",
-            joining.len(),
-            sites.len()
-        )),
+    let [row] = joining[..] else {
+        return Err(format!("row click not unique ({} matches)", joining.len()));
+    };
+    if forbidding + 1 != sites.len() || has_unseen_callers(image, navigation) {
+        return Err("a caller of the navigation may join on its own".into());
     }
+    if image.only_caller(row).is_none() || has_unseen_callers(image, row) {
+        return Err("more than the row click opens channels to join them".into());
+    }
+    Ok(row)
 }
 
 fn locate(image: &Image) -> Result<Found, String> {

@@ -142,7 +142,8 @@ pub fn frame_register(abi: Abi) -> Reg {
     }
 }
 
-fn preserved(abi: Abi) -> u64 {
+/// The registers a call leaves as they were.
+pub fn preserved(abi: Abi) -> u64 {
     let range = |from: u8, to: u8| (from..=to).fold(0u64, |mask, reg| mask | Reg(reg).bit());
     Reg::SP.bit()
         | match abi {
