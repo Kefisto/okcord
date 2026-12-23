@@ -17,7 +17,8 @@ use crate::utils::hook::Hook;
 use crate::utils::image::Image;
 use crate::utils::ops::Op;
 
-const ARGUMENTS: usize = 2;
+/// Where the element goes, the dot, the window and the app.
+const ARGUMENTS: usize = 4;
 const MOST_DOTS: usize = 8;
 const COLOR_SIZE: u8 = 16;
 
@@ -97,9 +98,14 @@ unsafe fn clickable(out: *mut [u64; 4], color: [f32; 4]) {
     g.into_any(dot, out.cast());
 }
 
-type Render = extern "C-unwind" fn(*mut [u64; 4], *const u8) -> *mut [u64; 4];
+type Render = extern "C-unwind" fn(*mut [u64; 4], *const u8, usize, usize) -> *mut [u64; 4];
 
-fn render<const COPY: usize>(out: *mut [u64; 4], dot: *const u8) -> *mut [u64; 4] {
+extern "C-unwind" fn render<const COPY: usize>(
+    out: *mut [u64; 4],
+    dot: *const u8,
+    window: usize,
+    app: usize,
+) -> *mut [u64; 4] {
     // SAFETY: set before the entry is patched.
     let original: Render = unsafe { std::mem::transmute(DOTS[COPY].load(Ordering::Acquire)) };
     let color = COLORS
@@ -108,7 +114,7 @@ fn render<const COPY: usize>(out: *mut [u64; 4], dot: *const u8) -> *mut [u64; 4
         .and_then(|colors| colors.get(COPY))
         // SAFETY: the locator saw this render read the color from here, before the dot is used up.
         .map(|&at| unsafe { dot.add(at).cast::<[f32; 4]>().read_unaligned() });
-    let rendered = original(out, dot);
+    let rendered = original(out, dot, window, app);
     if let Some(color) = color {
         // SAFETY: Phoenix just rendered the dot into `out`.
         let _ = std::panic::catch_unwind(|| unsafe { clickable(out, color) });
@@ -116,19 +122,15 @@ fn render<const COPY: usize>(out: *mut [u64; 4], dot: *const u8) -> *mut [u64; 4
     rendered
 }
 
-extern "C-unwind" fn detour<const COPY: usize>(out: *mut [u64; 4], dot: *const u8) -> *mut [u64; 4] {
-    render::<COPY>(out, dot)
-}
-
 const DETOURS: [Render; MOST_DOTS] = [
-    detour::<0>,
-    detour::<1>,
-    detour::<2>,
-    detour::<3>,
-    detour::<4>,
-    detour::<5>,
-    detour::<6>,
-    detour::<7>,
+    render::<0>,
+    render::<1>,
+    render::<2>,
+    render::<3>,
+    render::<4>,
+    render::<5>,
+    render::<6>,
+    render::<7>,
 ];
 
 pub fn install(image: &Image) -> String {
@@ -175,6 +177,12 @@ mod tests {
             assert!(
                 dots.iter().all(|&(_, color)| [0x40, 0x58].contains(&color)),
                 "{variable}: {dots:x?}"
+            );
+            let read = dots.iter().map(|&(at, _)| arguments::read_from_registers(&image, at));
+            assert_eq!(
+                read.max(),
+                Some(ARGUMENTS),
+                "{variable}: a dot takes its window and app as well"
             );
             let mut pins = Pins::open(&image, "role_dot_copy");
             pins.pin("dot_count", Count(dots.len()));
