@@ -162,6 +162,11 @@ fn hear_right_clicks(_image: &Image, _clicked: usize) -> Result<(), String> {
     Err("not hooked on this architecture".to_owned())
 }
 
+// The menu opens through a command to the pane, which can be missing where the button was found.
+fn hears_right_clicks() -> bool {
+    RIGHT_CLICKS.load(Ordering::Relaxed) && crate::chat::pane::takes_commands()
+}
+
 // Where the button does not hear the right button, Shift stands in for it.
 fn shift_held() -> bool {
     let mut click = serde_json::Value::Null;
@@ -172,7 +177,7 @@ fn shift_held() -> bool {
 extern "C" fn upload_button_click_count(click_count: usize) -> usize {
     if settings_model::get_or("plugins.BetterUploadButton.enabled", false) {
         match click_count {
-            1 if RIGHT_CLICKS.load(Ordering::Relaxed) || !shift_held() => 2,
+            1 if hears_right_clicks() || !shift_held() => 2,
             2 => 1,
             other => other,
         }
@@ -285,10 +290,9 @@ mod tests {
             let mut pins = Pins::open(&image, "better_upload_button");
             let clicked = locate_better_upload_button(&image);
             pins.pin("on_attach_click", clicked.clone().ok().map(at));
-            if variable == "EQUICORD_TEST_PE" {
-                let (site, _) = locate_button_child(&image, clicked.unwrap()).expect(variable);
-                pins.pin("button_child", at(site));
-            }
+            let child = clicked.and_then(|clicked| locate_button_child(&image, clicked));
+            assert!(variable != "EQUICORD_TEST_PE" || child.is_ok(), "{child:?}");
+            pins.pin("button_child", child.ok().map(|(site, _)| at(site)));
         }
     }
 }

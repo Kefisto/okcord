@@ -288,6 +288,11 @@ fn act(channel: &Value, act: Act) -> Result<Value, String> {
     Ok(Value::Bool(run_on_app(move |app| send(app, Command { act, pane }))))
 }
 
+/// Whether a pane that was drawn takes commands.
+pub(crate) fn takes_commands() -> bool {
+    RUN.load(Ordering::Relaxed) != 0 && open_channel::update_entity().is_some()
+}
+
 /// Opens the menu of the button left of a channel's message box.
 pub(crate) fn open_attach_menu(channel: &str) -> Result<(), String> {
     act(&Value::String(channel.to_owned()), Act::AttachMenu).map(|_| ())
