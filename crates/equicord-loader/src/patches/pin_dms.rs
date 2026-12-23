@@ -3,7 +3,8 @@
 // a forced sync, which Phoenix runs when its own DM data changes, so a new layout forces the next one.
 //
 // The header of a category is a row of its own. The list asks for one more id, and the row's builder is told to draw
-// an index past the end there, which leaves an empty row to put the header in. Alt+Up/Down gets the ids without them.
+// an index past the end there, which leaves an empty row to put the header in. The list finds a row by its id, so a
+// header has a made up one there. Alt+Up/Down and what looks DMs up get the ids without them.
 // The two targets and the forced sync were found by PhoeCord (GPL-3.0-or-later), hooks/lists.rs and table/lists.rs.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
@@ -53,8 +54,9 @@ struct Row {
     /// Where the builder's fifth argument has the number of buttons above the DMs, and whether there is one more.
     buttons: usize,
     another: usize,
-    /// The code that counts and draws the rows, which gets the ids with the headers.
-    readers: Vec<(usize, usize)>,
+    /// The code that draws a row, and the one that counts the rows and finds them by their id.
+    draws: Vec<(usize, usize)>,
+    counts: Vec<(usize, usize)>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -99,11 +101,22 @@ struct Layout {
     selected: u64,
 }
 
-/// The ids of one layout, alone and with an id more for each header, whose group is known by its row.
+/// What the ids are asked for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Use {
+    Channels,
+    Rows,
+    Keys,
+}
+
+/// The ids of one layout, alone and with one more for each header, whose group is known by its row.
 #[derive(Debug, Default, PartialEq)]
 struct Answer {
     ids: Box<[u64]>,
+    /// A header has the id of a DM, so that a row drawn as one in between is still a DM.
     rows: Box<[u64]>,
+    /// A header has an id of its own, which no channel has.
+    keys: Box<[u64]>,
     headers: BTreeMap<usize, usize>,
 }
 
@@ -176,17 +189,20 @@ impl Layout {
     fn lay_out(&self, ids: &[u64]) -> Answer {
         let sections = self.sections(ids);
         let (mut rows, mut headers) = (Vec::with_capacity(ids.len()), BTreeMap::new());
+        let mut keys = Vec::with_capacity(ids.len());
         for (group, section) in sections.iter().enumerate() {
-            // The row of a header only needs an id that is in the list.
             if let (Some(_), Some(&id)) = (self.header(group), section.first().or(ids.first())) {
                 headers.insert(rows.len(), group);
                 rows.push(id);
+                keys.push(group as u64 + 1);
             }
             rows.extend(section);
+            keys.extend(section);
         }
         Answer {
             ids: sections.concat().into_boxed_slice(),
             rows: rows.into_boxed_slice(),
+            keys: keys.into_boxed_slice(),
             headers,
         }
     }
@@ -203,7 +219,7 @@ impl List {
     }
 
     /// The slice to hand out for Phoenix's `ids`, none to leave them alone.
-    fn answer(&mut self, ids: &[u64], with_headers: bool) -> Option<&[u64]> {
+    fn answer(&mut self, ids: &[u64], used: Use) -> Option<&[u64]> {
         let layout = self.layout.as_ref()?;
         if self.stale || self.seen != ids {
             self.seen = ids.to_vec();
@@ -213,12 +229,10 @@ impl List {
                 self.answers.pop_front();
             }
         }
-        self.answers.back().map(|answer| {
-            if with_headers {
-                &answer.rows[..]
-            } else {
-                &answer.ids[..]
-            }
+        self.answers.back().map(|answer| match used {
+            Use::Channels => &answer.ids[..],
+            Use::Rows => &answer.rows[..],
+            Use::Keys => &answer.keys[..],
         })
     }
 
@@ -408,29 +422,35 @@ fn locate_row(image: &Image, found: Found) -> Result<Row, String> {
         return Err(format!("buttons above the DMs unclear ({loads:x?})"));
     };
     arguments::forwards(image, build, ROW_ARGUMENTS).map_err(|refusal| refusal.describe("DM row builder"))?;
-    let syncs = image.callees(found.sync, Callees::CALLS);
-    let readers = image
-        .callers(found.ids)
-        .into_iter()
-        .filter_map(|site| image.function_bounds(site))
-        .filter(|&(reader, _)| {
-            reader == build
-                || image.callees(build, Callees::CALLS).contains(&reader)
-                || syncs.contains(&reader)
-                || syncs.iter().any(|&sync| {
-                    image
-                        .callers(found.ids)
-                        .iter()
-                        .any(|&site| image.function_start(site) == Some(sync))
-                        && image.callees(sync, Callees::CALLS).contains(&reader)
-                })
-        })
-        .collect::<BTreeSet<_>>();
+    let sites = image.callers(found.ids);
+    let drawn = image.callees(build, Callees::CALLS);
+    let stepped = image.callees(found.sync, Callees::CALLS);
+    let (mut draws, mut counts) = (BTreeSet::new(), BTreeSet::new());
+    for &site in &sites {
+        let Some((reader, end)) = image.function_bounds(site) else {
+            continue;
+        };
+        if reader == build || drawn.contains(&reader) {
+            draws.insert((reader, end));
+        } else if stepped.contains(&reader) {
+            // The sync asks a last time to tell the analytics about the first DMs, which are not to have headers.
+            let last = sites.iter().copied().filter(|site| (reader..end).contains(site)).max();
+            counts.insert((reader, last.unwrap_or(end)));
+            let scrolls = image.callees(reader, Callees::CALLS);
+            counts.extend(
+                sites
+                    .iter()
+                    .filter_map(|&site| image.function_bounds(site))
+                    .filter(|&(callee, _)| callee != reader && scrolls.contains(&callee)),
+            );
+        }
+    }
     Ok(Row {
         build,
         buttons: *buttons,
         another: *another,
-        readers: readers.into_iter().collect(),
+        draws: draws.into_iter().collect(),
+        counts: counts.into_iter().collect(),
     })
 }
 
@@ -517,10 +537,14 @@ extern "C-unwind" fn build_row(
     built
 }
 
-/// Whether the ids asked for from here are for the rows of the list.
-fn counts_rows(caller: usize) -> bool {
-    ROW.get()
-        .is_some_and(|row| row.readers.iter().any(|&(start, end)| (start..end).contains(&caller)))
+/// What the code that asks from here does with the ids.
+fn used_at(caller: usize) -> Use {
+    let within = |ranges: &[(usize, usize)]| ranges.iter().any(|&(start, end)| (start..end).contains(&caller));
+    match ROW.get() {
+        Some(row) if within(&row.draws) => Use::Rows,
+        Some(row) if within(&row.counts) => Use::Keys,
+        _ => Use::Channels,
+    }
 }
 
 extern "C" fn answered(slice: *mut Slice, caller: usize) {
@@ -534,7 +558,7 @@ extern "C" fn answered(slice: *mut Slice, caller: usize) {
             std::slice::from_raw_parts(pointer as *const u64, length)
         };
         let mut list = LIST.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(answer) = list.answer(ids, counts_rows(caller)) {
+        if let Some(answer) = list.answer(ids, used_at(caller)) {
             // SAFETY: as above, and the answer outlives the next few calls.
             unsafe {
                 slice.write(Slice {
@@ -793,8 +817,9 @@ mod tests {
         let mut list = List::new();
         list.layout = Some(titled);
         list.stale = true;
-        assert_eq!(list.answer(&ids, false).unwrap(), [40, 20, 50]);
-        assert_eq!(list.answer(&ids, true).unwrap(), [10, 40, 40, 20, 20, 50]);
+        assert_eq!(list.answer(&ids, Use::Channels).unwrap(), [40, 20, 50]);
+        assert_eq!(list.answer(&ids, Use::Rows).unwrap(), [10, 40, 40, 20, 20, 50]);
+        assert_eq!(list.answer(&ids, Use::Keys).unwrap(), [1, 2, 40, 3, 20, 50]);
         let headers: Vec<_> = (0..6)
             .map(|row| list.header_at(row).map(|header| header.title.name))
             .collect();
@@ -807,25 +832,25 @@ mod tests {
             (true, true, true)
         );
         assert!(!list.header_at(3).unwrap().closes);
-        assert!(list.answer(&[], true).unwrap().is_empty());
+        assert!(list.answer(&[], Use::Rows).unwrap().is_empty());
     }
 
     #[test]
     fn an_answer_is_reused_until_the_list_or_the_layout_changes() {
         let mut list = List::new();
-        assert_eq!(list.answer(&[1, 2], true), None);
+        assert_eq!(list.answer(&[1, 2], Use::Rows), None);
         list.layout = Some(layout(false, false, 0));
         list.stale = true;
-        let first = list.answer(&[20, 40], true).unwrap().as_ptr();
-        assert_eq!(list.answer(&[20, 40], true).unwrap(), [40, 20]);
+        let first = list.answer(&[20, 40], Use::Rows).unwrap().as_ptr();
+        assert_eq!(list.answer(&[20, 40], Use::Rows).unwrap(), [40, 20]);
         assert_eq!(list.answers.len(), 1);
         for id in 0..KEPT_ANSWERS as u64 - 1 {
-            list.answer(&[id, 40], true);
+            list.answer(&[id, 40], Use::Rows);
         }
         assert!(list.answers.iter().any(|answer| answer.rows.as_ptr() == first));
         assert_eq!(list.heads(), [None, Some(40), Some(6)]);
         list.layout = None;
-        assert_eq!(list.answer(&[20, 40], true), None);
+        assert_eq!(list.answer(&[20, 40], Use::Rows), None);
     }
 
     #[test]
@@ -871,7 +896,10 @@ mod tests {
                 let row = locate_row(&image, found).unwrap_or_else(|error| panic!("{variable}: {error}"));
                 pins.pin("row", Address(row.build - image.base));
                 assert_eq!((row.buttons, row.another), (0x10, 0x18));
-                assert_eq!(row.readers.len(), 4, "{:x?}", row.readers);
+                assert_eq!((row.draws.len(), row.counts.len()), (2, 2), "{row:x?}");
+                let sites = image.callers(found.ids);
+                let counted = |site: &usize| row.counts.iter().any(|&(start, end)| (start..end).contains(site));
+                assert_eq!(sites.iter().filter(|site| counted(site)).count(), 5, "{row:x?}");
             }
         }
     }

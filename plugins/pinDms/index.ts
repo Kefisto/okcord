@@ -212,6 +212,18 @@ function resolveUserDmTarget(event: { channelId?: string; userId?: string; }): s
 function openCategoryModal(category: Category | null, channelId?: string): void {
     let name = category?.name ?? `Pin Category ${getCategories().length + 1}`;
     let color = category?.color ?? DEFAULT_COLOR;
+    // The rows of a category offer this too, but a closed or empty one has none.
+    const moves = (): Equicord.UiNode[] => {
+        const categories = getCategories();
+        const index = categories.findIndex(c => c.id === category?.id);
+        const button = (label: string, action: string): Equicord.UiNode =>
+            ({ type: "button", id: `pindms-${action}`, label, action, variant: "secondary", size: "small" });
+        const buttons = [
+            ...index > 0 ? [button("Move Up", "up")] : [],
+            ...index >= 0 && index < categories.length - 1 ? [button("Move Down", "down")] : [],
+        ];
+        return buttons.length ? [{ type: "row", gap: 8, children: buttons }] : [];
+    };
     const body = (): Equicord.UiNode => ({
         type: "stack",
         gap: 8,
@@ -220,6 +232,7 @@ function openCategoryModal(category: Category | null, channelId?: string): void 
             { type: "input", id: "pindms-name", value: name, action: "name" },
             { type: "heading", title: "Color" },
             { type: "color", id: "pindms-color", value: `#${color.toString(16).padStart(6, "0")}`, action: "color" },
+            ...moves(),
         ],
     });
     const footer = (): Equicord.CustomModalFooterButton[] => [
@@ -234,6 +247,7 @@ function openCategoryModal(category: Category | null, channelId?: string): void 
         onAction(action, value) {
             if (action === "name") name = value ?? "";
             else if (action === "color" && /^#?[0-9a-f]{6}$/i.test(value ?? "")) color = parseInt(value!.replace("#", ""), 16);
+            else if (category && (action === "up" || action === "down")) moveCategory(category.id, action === "up" ? -1 : 1);
             else if (action === "delete" && category) {
                 saveCategories(getCategories().filter(c => c.id !== category.id));
                 modal.close();

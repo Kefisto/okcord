@@ -508,20 +508,35 @@ fn a_pin_category_is_closed_by_a_click_on_its_header_row() {
         "user": { "id": ME },
         "private_channels": [{ "id": "501", "type": 1, "recipient_ids": [FRIEND] }],
     }));
-    let categories = json!({ ME: [{ "id": "c", "name": "Close", "color": 255, "channels": ["501"] }] });
+    let categories = json!({ ME: [
+        { "id": "c", "name": "Close", "color": 255, "channels": ["501"] },
+        { "id": "e", "name": "Empty", "color": 0, "channels": [] },
+    ] });
     settings_model::put("plugins.PinDMs.userBasedCategoryList", categories);
     rig.builtin("PinDMs");
     rig.pump();
     let layout = calls("setDmListLayout").pop().expect("a layout")[0].clone();
     let group = json!({ "channels": ["501"], "collapsed": false, "name": "Close", "color": "#0000ff" });
-    assert_eq!(layout["groups"], json!([group]));
+    assert_eq!(layout["groups"][0], group);
     assert_eq!(layout["others"], json!({ "name": "Direct Messages", "closes": false }));
     rig.after("equicord:dm-header", &json!({ "group": 0, "button": 0 }).to_string());
     let layout = calls("setDmListLayout").pop().expect("a layout")[0].clone();
     assert_eq!(layout["groups"][0]["collapsed"], true);
     // The DMs in no category only close when the setting lets them.
-    rig.after("equicord:dm-header", &json!({ "group": 1, "button": 0 }).to_string());
+    rig.after("equicord:dm-header", &json!({ "group": 2, "button": 0 }).to_string());
     assert!(calls("setDmListLayout").is_empty());
+    rig.after("equicord:dm-header", &json!({ "group": 1, "button": 2 }).to_string());
+    rig.pump();
+    let dialog = crate::components::plugin_modal::OPENED
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .to_string();
+    assert!(
+        dialog.contains("Move Up") && !dialog.contains("Move Down"),
+        "an empty category cannot be moved: {dialog}"
+    );
     rig.disable("PinDMs");
     settings_model::put("plugins.PinDMs.userBasedCategoryList", json!({}));
     crate::api::state::reset();
