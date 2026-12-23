@@ -54,10 +54,6 @@ fn replaced(verdict: Option<Verdict>) -> Value {
     }
 }
 
-fn untouched(verdict: Option<Verdict>) -> bool {
-    !matches!(verdict, Some(Verdict::Replace(_) | Verdict::Drop))
-}
-
 fn wait_for(rig: &mut Rig, done: impl Fn() -> bool) {
     for _ in 0..300 {
         rig.pump();
@@ -710,6 +706,7 @@ fn spotify_share_commands_ask_spotify_when_the_status_does_not_say_it() {
         let message = json!({
             "channelId": "1", "content": command, "nonce": "2",
             "messageReference": { "channel_id": "1", "message_id": "9" },
+            "allowedMentions": { "parse": ["users"], "replied_user": false },
         });
         assert!(matches!(
             rig.before("equicord:send", &message.to_string()),
@@ -718,7 +715,10 @@ fn spotify_share_commands_ask_spotify_when_the_status_does_not_say_it() {
         wait_for(&mut rig, || !posted(&asked).is_empty());
         assert_eq!(
             posted(&asked),
-            [json!({ "content": link, "message_reference": { "channel_id": "1", "message_id": "9" } })]
+            [json!({
+                "content": link, "message_reference": { "channel_id": "1", "message_id": "9" },
+                "allowed_mentions": { "parse": ["users"], "replied_user": false },
+            })]
         );
     }
     let status = json!({ "user": { "id": "848339671629299742" }, "status": "online", "activities": [{
@@ -737,11 +737,22 @@ fn auto_dnd_goes_by_the_running_games_once_phoenix_tells_them() {
     let rest = rig.record_rest();
     settings_model::put("plugins.AutoDNDWhilePlaying.statusToSet", json!("dnd"));
     rig.builtin("AutoDNDWhilePlaying");
-    crate::plugin_api::user_settings::ingest("READY", &json!({ "user_settings_proto": "WgoKCAoGb25saW5l" }));
-    rig.after(
-        "READY",
-        r#"{"user":{"id":"848339671629299742"},"sessions":[{"status":"online","activities":[]}]}"#,
-    );
+    let online = "WgoKCAoGb25saW5l";
+    let log_in = |rig: &mut Rig| {
+        crate::plugin_api::user_settings::ingest("READY", &json!({ "user_settings_proto": online }));
+        let ready = r#"{"user":{"id":"848339671629299742"},"sessions":[{"status":"online","activities":[]}]}"#;
+        rig.after("READY", ready);
+        rig.pump();
+    };
+    // A game that already runs when Discord starts waits for the login.
+    rig.after("equicord:running-games", r#"{ "count": 1 }"#);
+    rig.pump();
+    assert!(rest.lock().unwrap().is_empty());
+    log_in(&mut rig);
+    assert_eq!(rest.lock().unwrap().drain(..).count(), 1);
+    rig.after("equicord:running-games", r#"{ "count": 0 }"#);
+    rig.pump();
+    rest.lock().unwrap().clear();
     let mut games = |count: usize| {
         rig.after("equicord:running-games", &json!({ "count": count }).to_string());
         // Activity sharing is off, so the status names no game. That must not end the game.
@@ -753,7 +764,7 @@ fn auto_dnd_goes_by_the_running_games_once_phoenix_tells_them() {
             .map(|request| request["body"]["settings"].as_str().unwrap_or_default().to_owned())
             .collect::<Vec<_>>()
     };
-    let (dnd, online) = ("WgcKBQoDZG5k", "WgoKCAoGb25saW5l");
+    let dnd = "WgcKBQoDZG5k";
     assert!(games(0).is_empty());
     assert_eq!(games(1), [dnd]);
     assert_eq!(games(2), [dnd]);
@@ -779,6 +790,16 @@ fn a_voice_message_answers_the_message_a_reply_was_started_for() {
             _ => Value::Null,
         })
     });
+    static ANSWERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    plugins::natives::register("startedReply", |args| {
+        assert_eq!(args[0], "1");
+        let answered = ANSWERED.fetch_or(args[1] == true, std::sync::atomic::Ordering::Relaxed);
+        Ok(if answered {
+            Value::Null
+        } else {
+            json!({ "messageId": "9", "guildId": "2", "mention": false })
+        })
+    });
     let asked = serve(|path, _| match path {
         "/channels/1/attachments" => Some(json!({ "attachments": [{
             "id": 0, "upload_filename": "made/up/voice-message.ogg",
@@ -789,8 +810,6 @@ fn a_voice_message_answers_the_message_a_reply_was_started_for() {
     rig.with_modals("VoiceMessages");
     let experiment = "2026-09-desktop-voice-message-recording";
     assert_eq!(calls("setExperiment"), [json!([experiment, 1])]);
-    let started = json!({ "messageId": "9", "channelId": "1", "guildId": "2", "authorId": "3", "mention": false, "toggle": true });
-    assert!(untouched(rig.before("equicord:reply-before", &started.to_string())));
     let sent = |rig: &mut Rig| {
         asked.lock().unwrap().clear();
         rig.click(
@@ -854,6 +873,7 @@ fn the_tenor_command_shows_gifs_and_sends_the_picked_one() {
     let command = json!({
         "channelId": "1", "content": "/tenor two cats", "nonce": "2",
         "messageReference": { "channel_id": "1", "message_id": "9" },
+        "allowedMentions": { "parse": ["users"], "replied_user": false },
     });
     assert!(matches!(
         rig.before("equicord:send", &command.to_string()),
@@ -883,6 +903,7 @@ fn the_tenor_command_shows_gifs_and_sends_the_picked_one() {
     let sent = sent().unwrap();
     assert!(sent["content"].as_str().unwrap().contains("tenor.com"), "{sent}");
     assert_eq!(sent["message_reference"]["message_id"], "9");
+    assert_eq!(sent["allowed_mentions"]["replied_user"], false);
     settings_model::put("plugins.GifProviderSwitcher.provider", Value::Null);
     crate::api::rest::clear_test_mock();
 }

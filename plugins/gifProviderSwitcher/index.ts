@@ -482,7 +482,9 @@ async function onPickerAction(event: Equicord.UiClickEvent): Promise<void> {
     await sendGif(item, pickerQuery.trim(), channelId);
 }
 
-async function sendGif(item: GifItem, term: string, channelId: string, reply?: Equicord.OutgoingMessage["messageReference"]): Promise<void> {
+type Reply = Pick<Equicord.CommandContext, "messageReference" | "allowedMentions">;
+
+async function sendGif(item: GifItem, term: string, channelId: string, reply?: Reply): Promise<void> {
     if (isPluginEnabled("GifPaste")) {
         insertTextIntoChatInputBox(`${item.url} `);
         registerShare(item, term);
@@ -491,7 +493,11 @@ async function sendGif(item: GifItem, term: string, channelId: string, reply?: E
     try {
         const res = await RestAPI.post({
             url: "/channels/" + channelId + "/messages",
-            body: { content: item.url, ...(reply && { message_reference: reply }) },
+            body: {
+                content: item.url,
+                ...(reply?.messageReference && { message_reference: reply.messageReference }),
+                ...(reply?.allowedMentions && { allowed_mentions: reply.allowedMentions }),
+            },
         });
         if (!res.ok) throw new Error("GIF send failed");
         registerShare(item, term);
@@ -501,7 +507,7 @@ async function sendGif(item: GifItem, term: string, channelId: string, reply?: E
 }
 
 /** Phoenix's own /gif stays with Klipy, this one searches the chosen providers. */
-async function searchFromCommand(term: string, channelId: string, reply: Equicord.OutgoingMessage["messageReference"]): Promise<void> {
+async function searchFromCommand(term: string, channelId: string, reply: Reply): Promise<void> {
     const chosen = selectedProviders();
     const settled = await Promise.allSettled(chosen.map(provider => searchProvider(provider, term, COMMAND_RESULTS)));
     if (!active) return;
@@ -588,7 +594,7 @@ definePlugin({
         description: "Search Animated GIFs on the Web",
         inputType: ApplicationCommandInputType.BUILT_IN,
         options: [{ name: "query", description: "Search for a GIF", type: ApplicationCommandOptionType.STRING, required: true }],
-        execute: (options, { channel, messageReference }) => searchFromCommand(findOption(options, "query", ""), channel.id, messageReference),
+        execute: (options, { channel, messageReference, allowedMentions }) => searchFromCommand(findOption(options, "query", ""), channel.id, { messageReference, allowedMentions }),
     }],
 
     start() {

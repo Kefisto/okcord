@@ -6,7 +6,7 @@ import { ChannelStore, MessageStore, PermissionStore } from "@api/Stores";
 import { Devs, PermissionsBits } from "@utils/constants";
 import { log } from "@utils/Logger";
 import { openModal } from "@utils/modal";
-import { setExperiment, showToast, voiceRecorder } from "@utils/native";
+import { setExperiment, showToast, startedReply, voiceRecorder } from "@utils/native";
 import definePlugin from "@utils/types";
 import { uploadFiles } from "@utils/upload";
 
@@ -23,11 +23,7 @@ interface Clip {
     duration: number;
 }
 
-interface Reply {
-    messageId: string;
-    guildId?: string | null;
-    mention: boolean;
-}
+type Reply = NonNullable<ReturnType<NonNullable<typeof startedReply>>>;
 
 interface Result {
     audio?: string;
@@ -41,8 +37,6 @@ const TYPES: Record<string, string> = {
 };
 
 let closeModal: (() => void) | null = null;
-/** The last reply started in each channel since you sent something there. Phoenix does not say when one is dropped. */
-const replies = new Map<string, Reply>();
 
 const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
 const sleep = (ms: number) => new Promise<void>(resolve => { setTimeout(() => resolve(), ms); });
@@ -86,7 +80,7 @@ async function send(channelId: string, { audio, waveform, duration }: Clip, repl
                 }),
             },
         });
-        if (reply) replies.delete(channelId);
+        if (reply) startedReply?.(channelId, true);
     } catch (e) {
         log.error("Failed to send a voice message", e);
         showToast?.("Failed to upload voice message", "critical");
@@ -102,7 +96,7 @@ function openRecorder(channelId: string): void {
     let player: Equicord.AudioPlayer | null = null;
     let timer: number | undefined;
     let open = true;
-    const reply = replies.get(channelId);
+    const reply = startedReply?.(channelId) ?? undefined;
     const author = reply && MessageStore.getMessage(channelId, reply.messageId)?.author;
     let replying = Boolean(reply);
 
@@ -256,16 +250,6 @@ definePlugin({
         text: "The upload menu also gets Discord's own Record Voice Message. It uses the microphone, noise suppression and echo cancellation of your voice settings.",
     } : null,
 
-    gatewayBefore: {
-        "equicord:reply-before"({ channelId, messageId, guildId, mention }: { channelId: string; } & Reply) {
-            replies.set(channelId, { messageId, guildId, mention });
-        },
-    },
-
-    onBeforeMessageSend(channelId) {
-        replies.delete(channelId);
-    },
-
     start() {
         setExperiment?.(RECORDING_EXPERIMENT, 1);
         removeMenu = addContextMenuItem("channel-attach", {
@@ -283,7 +267,6 @@ definePlugin({
         closeModal?.();
         removeMenu?.();
         removeMenu = null;
-        replies.clear();
         setExperiment?.(RECORDING_EXPERIMENT, null);
     },
 });

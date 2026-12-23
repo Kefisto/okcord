@@ -1333,7 +1333,11 @@
         else if (typeof result?.content === "string" && result.content && command.inputType !== ApplicationCommandInputType.BUILT_IN) {
             request("POST")({
                 url: `/channels/${encodeURIComponent(message.channelId)}/messages`,
-                body: { content: result.content, ...(message.messageReference && { message_reference: message.messageReference }) },
+                body: {
+                    content: result.content,
+                    ...(message.messageReference && { message_reference: message.messageReference }),
+                    ...(message.allowedMentions && { allowed_mentions: message.allowedMentions }),
+                },
             }).catch(error => commandFailed(command, message.channelId, error));
         }
     };
@@ -1354,6 +1358,7 @@
             channel,
             guild: channel.guild_id ? stores.guild(channel.guild_id) : undefined,
             messageReference: message.messageReference,
+            allowedMentions: message.allowedMentions,
         };
         if (command.predicate && !command.predicate(ctx)) return { cancel: false };
         let target = command;

@@ -37,6 +37,7 @@ export const listPluginSettings = equicord.native.listPluginSettings?.bind(equic
 export const replyToMessage = equicord.native.replyToMessage?.bind(equicord.native);
 export const editMessage = equicord.native.editMessage?.bind(equicord.native);
 export const asksBeforeReply = equicord.native.asksBeforeReply?.bind(equicord.native);
+export const startedReply = equicord.native.startedReply?.bind(equicord.native);
 export const setIrcColors = equicord.native.setIrcColors?.bind(equicord.native);
 export const setRoleColors = equicord.native.setRoleColors?.bind(equicord.native);
 export const setColoredNamesWithDots = equicord.native.setColoredNamesWithDots?.bind(equicord.native);

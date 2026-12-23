@@ -104,6 +104,8 @@ Two jobs can run at once. Input files are limited to 8 MiB. Each axis is limited
 - Games, calls and experiments
   - equicord:running-games when a detected game starts and ends, with activity sharing on and off
   - the CallTimer prefix in the voice panel, with short and long channel names
+  - your own buttons of CustomRPC in the user popout
+  - a voice message and /tenor as a reply, with the ping on and off
   - setExperiment with Phoenix's own voice message recorder and Sticky media playback
 
 - Wheel events

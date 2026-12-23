@@ -470,6 +470,7 @@ declare namespace Equicord {
         channel: Record<string, any> & { id: string; };
         guild?: Record<string, any>;
         readonly messageReference?: OutgoingMessage["messageReference"];
+        readonly allowedMentions?: OutgoingMessage["allowedMentions"];
     }
 
     type CommandReturnValue = void | { content: string; };
@@ -529,6 +530,8 @@ declare namespace Equicord {
         readonly tts?: boolean;
         readonly stickerIds?: string[];
         readonly messageReference?: { channel_id: string; message_id: string };
+        /** For Discord's API. Says whether a reply pings, where that is known. */
+        readonly allowedMentions?: { parse: string[]; replied_user?: boolean } | null;
         nonce: string;
         /** Added to the flags Discord gets, such as 4096 for a silent message or 4 to hide embeds. */
         flags: number;
@@ -996,6 +999,9 @@ declare namespace Equicord {
         /** There when a before handler of "equicord:reply-before" is asked about each reply that starts, with
          * { messageId, channelId, guildId, authorId, mention, toggle }. Return it with mention or toggle changed. */
         asksBeforeReply?(): boolean;
+        /** The last reply you started in a channel, null when you sent something there since. Phoenix does not say when
+         * one is dropped, or when its ping is switched in the reply bar. `answered` forgets it. */
+        startedReply?(channelId: string, answered?: boolean): { messageId: string; guildId: string | null; mention: boolean; } | null;
         /** IrcColors' settings, or null for Phoenix's own name colors. */
         setIrcColors?(options: Record<string, any> | null): void;
         /** Draws avatars in front of user mentions in messages. */

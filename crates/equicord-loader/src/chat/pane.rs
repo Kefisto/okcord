@@ -33,10 +33,23 @@ const EDIT: u8 = 1;
 const DIRECT_KINDS: u64 = 0x4000a;
 const FEWEST_ACTIONS: usize = 8;
 const MOST_PANES: usize = 16;
+const MOST_STARTED: usize = 64;
 
 static RUN: AtomicUsize = AtomicUsize::new(0);
 static START_REPLY: AtomicUsize = AtomicUsize::new(0);
 static PANES: Mutex<Vec<(u64, [u64; 4])>> = Mutex::new(Vec::new());
+static STARTED: Mutex<Vec<Started>> = Mutex::new(Vec::new());
+
+/// The last reply started in a channel since something was sent there. Phoenix does not say when one is dropped, or when
+/// its ping is switched in the reply bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Started {
+    channel: u64,
+    /// 0 in a direct message.
+    guild: u64,
+    pub message: u64,
+    pub mention: bool,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Command {
@@ -286,11 +299,51 @@ fn asked(message: u64, mention: bool, switch: bool) -> Option<(bool, bool)> {
     ))
 }
 
+fn started(reply: Started) {
+    let mut replies = STARTED.lock().unwrap_or_else(|error| error.into_inner());
+    replies.retain(|other| other.channel != reply.channel);
+    if replies.len() == MOST_STARTED {
+        replies.remove(0);
+    }
+    replies.push(reply);
+}
+
+/// The reply that something sent in `channel` answers, which ends it.
+pub(crate) fn take_reply(channel: u64) -> Option<Started> {
+    let mut replies = STARTED.lock().unwrap_or_else(|error| error.into_inner());
+    let at = replies.iter().position(|reply| reply.channel == channel)?;
+    Some(replies.remove(at))
+}
+
+fn started_reply(args: &Value) -> Result<Value, String> {
+    let channel = super::id(&args[0]).ok_or("startedReply: argument 1 is not a channel id")?;
+    let reply = take_reply(channel);
+    if let Some(reply) = reply.filter(|_| args[1] != true) {
+        started(reply);
+    }
+    Ok(reply.map_or(Value::Null, |reply| {
+        json!({
+            "messageId": reply.message.to_string(),
+            "guildId": (reply.guild != 0).then(|| reply.guild.to_string()),
+            "mention": reply.mention,
+        })
+    }))
+}
+
 extern "C-unwind" fn start_reply(context: usize, message: u64, mention: bool, switch: bool) {
-    let (mention, switch) = std::panic::catch_unwind(|| asked(message, mention, switch))
-        .ok()
-        .flatten()
-        .unwrap_or((mention, switch));
+    let (mention, switch) = std::panic::catch_unwind(|| {
+        let (mention, switch) = asked(message, mention, switch).unwrap_or((mention, switch));
+        if let Some(row) = super::row::seen(message) {
+            started(Started {
+                channel: row.channel,
+                guild: row.guild,
+                message,
+                mention,
+            });
+        }
+        (mention, switch)
+    })
+    .unwrap_or((mention, switch));
     // SAFETY: set before the entry is patched.
     let original: StartReply = unsafe { std::mem::transmute(START_REPLY.load(Ordering::Acquire)) };
     original(context, message, mention, switch);
@@ -303,6 +356,7 @@ fn ask_before_reply(image: &Image, reply: usize) -> Result<(), String> {
     let hook = unsafe { Hook::install(reply, start_reply as *const () as usize, &START_REPLY) }?;
     std::mem::forget(hook);
     natives::register("asksBeforeReply", |_| Ok(Value::Bool(true)));
+    natives::register("startedReply", started_reply);
     Ok(())
 }
 
@@ -347,6 +401,29 @@ mod tests {
             pins.pin("runner", Address(runner - image.base));
             pins.pin("reply", Address(reply - image.base));
         }
+    }
+
+    #[test]
+    fn a_started_reply_is_known_until_something_is_sent_in_its_channel() {
+        let (first, second) = (1510000000000000003, 1510000000000000004);
+        let reply = |channel, message, mention| Started {
+            channel,
+            guild: 0,
+            message,
+            mention,
+        };
+        started(reply(first, 5, true));
+        started(reply(second, 6, true));
+        started(reply(first, 7, false));
+        assert_eq!(
+            started_reply(&json!([first.to_string()])),
+            Ok(json!({ "messageId": "7", "guildId": null, "mention": false }))
+        );
+        assert_eq!(take_reply(first), Some(reply(first, 7, false)));
+        started(reply(first, 8, true));
+        assert_ne!(started_reply(&json!([first.to_string(), true])), Ok(Value::Null));
+        assert_eq!(started_reply(&json!([first.to_string()])), Ok(Value::Null));
+        assert_eq!(take_reply(second), Some(reply(second, 6, true)));
     }
 
     #[test]
