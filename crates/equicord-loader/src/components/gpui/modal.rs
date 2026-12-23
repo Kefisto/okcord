@@ -2320,32 +2320,84 @@ fn text_input_size(image: &Image, input_child: usize) -> Result<usize, String> {
         .ok_or_else(|| "TextInput size missing".to_owned())
 }
 
-// The sticker upload form builds its description TextArea right before it names it.
+// These forms build a TextArea right before they name it. The sticker form has another component since 2.0.102155.
+const TEXT_AREA_NAMES: [&[u8]; 3] = [b"sticker-description", b"onboarding-bio", b"premium-gift-message"];
+
 fn prepare_text_area(image: &Image, inputs: &Inputs) -> Result<[usize; 2], String> {
-    let site = anchor(image, b"sticker-description")?;
-    let (start, end) = image.function_bounds(site).ok_or("sticker form outside a function")?;
-    let area_new = *direct_calls(image, start, site - start, false)?
-        .last()
-        .ok_or("TextArea::new missing")?;
-    if direct_calls(image, area_new, 0x40, true)? != direct_calls(image, inputs.input_new, 0x40, true)? {
-        return Err("TextArea::new does not clone a FieldState like TextInput::new".to_owned());
-    }
-    let into_any: Vec<usize> = hosted_type(image, "text_area::TextArea")?
+    let calls = |function: usize| {
+        let (start, end) = image
+            .function_bounds(function)
+            .ok_or("text area call outside a function")?;
+        direct_calls(image, start, end - start, true)
+    };
+    // The Div child of a TextArea differs from the one of a TextInput only in the element it makes. Discord's form
+    // containers are larger than a Div, keep their children elsewhere and have child functions with another push.
+    let input_child = calls(inputs.input_child)?;
+    let [_, push @ ..] = input_child.as_slice() else {
+        return Err("TextInput Div child calls missing".to_owned());
+    };
+    let mut into_any: Vec<usize> = hosted_type(image, "text_area::TextArea")?
         .into_iter()
         .flat_map(|name| image.lea_refs(name))
         .filter_map(|site| image.function_start(site))
         .collect();
-    let area_child = direct_calls(image, site, end - site, false)?
-        .into_iter()
-        .find(|&call| {
-            direct_calls(image, call, 0x40, true)
-                .is_ok_and(|calls| calls.first().is_some_and(|first| into_any.contains(first)))
-        })
-        .ok_or("TextArea Div child missing")?;
-    if text_input_size(image, area_child)? > size_of::<InputBuffer>() {
+    into_any.sort_unstable();
+    into_any.dedup();
+    let mut children: Vec<usize> = into_any
+        .iter()
+        .flat_map(|&into_any| callers(image, into_any))
+        .filter_map(|site| image.function_start(site))
+        .collect();
+    children.sort_unstable();
+    children.dedup();
+    let area_child = choose(children, Survivors::One, |child| match calls(child)?.as_slice() {
+        [first, rest @ ..] if into_any.contains(first) && rest == push => Ok(child),
+        _ => Err(format!("{child:#x} is not a Div child")),
+    })
+    .named("TextArea Div child")?;
+    let area_size = text_input_size(image, area_child)?;
+    if area_size > size_of::<InputBuffer>() {
         return Err("TextArea layout changed".to_owned());
     }
+    let clones = direct_calls(image, inputs.input_new, 0x40, true)?;
+    let sites = TEXT_AREA_NAMES
+        .into_iter()
+        .flat_map(|name| image.find(name))
+        .flat_map(|name| image.lea_refs(name));
+    let area_new = choose(sites, Survivors::Agree, |site| {
+        let start = image.function_start(site).ok_or("form outside a function")?;
+        let new = *direct_calls(image, start, site - start, false)?
+            .last()
+            .ok_or("no call before the name")?;
+        if direct_calls(image, new, 0x40, true)? != clones {
+            return Err(format!("{new:#x} does not clone a FieldState like TextInput::new"));
+        }
+        match written_len(image, new) {
+            Some(len) if len <= area_size => Ok(new),
+            len => Err(format!("{new:#x} writes {len:x?} bytes, a TextArea has {area_size:#x}")),
+        }
+    })
+    .named("TextArea::new")?;
     Ok([area_new, area_child])
+}
+
+// How far into its return value a constructor writes.
+fn written_len(image: &Image, new: usize) -> Option<usize> {
+    let (start, end) = image.function_bounds(new)?;
+    let mut len = None;
+    flow::walk_outlined::<()>(image, flow::Returns::ThroughOutput, start, end, |insn, state| {
+        if let Op::Store { pair, mem, size, .. } = insn.op
+            && let Value::Offset {
+                from: Holder::Output,
+                offset,
+            } = state.address(mem, 0)
+        {
+            let written = offset + i64::from(size) * if pair.is_some() { 2 } else { 1 };
+            len = len.max(usize::try_from(written).ok());
+        }
+        ControlFlow::Continue(())
+    });
+    len
 }
 
 // Phoenix passes this string to the setter as a field's placeholder.
