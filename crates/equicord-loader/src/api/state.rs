@@ -794,7 +794,7 @@ pub fn ingest(event: &str, data_json: &str) {
         }
         "READY_SUPPLEMENTAL" => {
             for channel in data["lazy_private_channels"].as_array().into_iter().flatten() {
-                state.read_states.channel(channel, None);
+                record_channel(state, channel, None);
             }
             if let Some(mp) = data.get("merged_presences") {
                 if let Some(friends) = mp.get("friends").and_then(Value::as_array) {
@@ -1396,6 +1396,14 @@ pub fn channel_guild_id(channel_id: u64) -> Option<u64> {
             .and_then(|gid| gid.parse::<u64>().ok())
     })
     .flatten()
+}
+
+/// Who the direct message channel `channel` is with, None for any other channel.
+pub fn dm_recipient(channel: u64) -> Option<u64> {
+    let raw = with_state(|s| s.channels.get(&channel.to_string()).map(|(_, raw)| raw.clone())).flatten()?;
+    let channel: Value = serde_json::from_str(&raw).ok()?;
+    let recipient = channel["recipient_ids"][0].as_str().filter(|_| channel["type"] == 1)?;
+    recipient.parse().ok()
 }
 
 /// Returns whether a cached guild already has full role and channel lists populated.

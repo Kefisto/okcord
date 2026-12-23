@@ -263,6 +263,7 @@ fn install_hooks(host: &Option<Image>, status: &mut Report) {
         status.push(patches::no_role_headers::install(host));
         status.push(patches::force_owner_crown::install(host));
         status.push(patches::clickable_roles::install(host));
+        status.push(patches::translations::install(host));
         status.push(chat::install_channel_rows(host));
         status.push(crate::plugin_api::member_list_decorators::rows::install(host));
         status.push(patches::alt_krisp_switch::install(host));

@@ -776,6 +776,9 @@ fn classify_menu(labels: &[String]) -> Option<&'static str> {
     if has("Leave Group") {
         return Some("gdm-context");
     }
+    if has("Close DM") {
+        return Some("user-context");
+    }
     if has("Join Thread") || has("Leave Thread") || has("Edit Thread") || has("Delete Thread") {
         return Some("thread-context");
     }
@@ -785,7 +788,6 @@ fn classify_menu(labels: &[String]) -> Option<&'static str> {
         || has("Edit Channel")
         || has("Delete Channel")
         || has("Duplicate Channel")
-        || has("Close DM")
         || (has("Mark As Read")
             && (has("Notification Settings") || has("Invite People") || has("Create Invite"))
             && !has("Server Settings"))
@@ -1027,6 +1029,13 @@ unsafe fn read_shared_string(at: *const u8) -> Option<String> {
     std::str::from_utf8(bytes).ok().map(str::to_owned)
 }
 
+/// The English label at `at`, whatever language Phoenix shows it in.
+unsafe fn read_label(at: *const u8) -> Option<String> {
+    Some(crate::patches::translations::english(unsafe {
+        read_shared_string(at)
+    }?))
+}
+
 unsafe fn read_slice_labels(ptr: *const u8, len: usize) -> Vec<String> {
     if ptr.is_null() || len == 0 || len > 128 {
         return Vec::new();
@@ -1042,7 +1051,7 @@ unsafe fn read_slice_labels(ptr: *const u8, len: usize) -> Vec<String> {
         };
         if let Some(off) = item_offset {
             let label_ptr = unsafe { entry.add(off + ITEM_LABEL_OFFSET) };
-            if let Some(label) = unsafe { read_shared_string(label_ptr) } {
+            if let Some(label) = unsafe { read_label(label_ptr) } {
                 labels.push(label);
             }
         }
@@ -1496,7 +1505,7 @@ fn find_entry_index_by_labels(entries: &[MenuEntry], needles: &[&str], last: boo
             _ => None,
         };
         let Some(off) = item_offset else { continue };
-        let Some(label) = (unsafe { read_shared_string(ptr.add(off + ITEM_LABEL_OFFSET)) }) else {
+        let Some(label) = (unsafe { read_label(ptr.add(off + ITEM_LABEL_OFFSET)) }) else {
             continue;
         };
         if needles.iter().any(|n| label.eq_ignore_ascii_case(n)) {
@@ -1558,7 +1567,7 @@ fn harvest_native_styles(entries: &[MenuEntry]) {
             _ => None,
         };
         let Some(off) = off else { continue };
-        let Some(label) = (unsafe { read_shared_string(ptr.add(off + ITEM_LABEL_OFFSET)) }) else {
+        let Some(label) = (unsafe { read_label(ptr.add(off + ITEM_LABEL_OFFSET)) }) else {
             continue;
         };
         if need_clock
@@ -1625,7 +1634,7 @@ fn strip_menu_entries(entries: &mut Vec<MenuEntry>, remove_labels: &[&str], stri
             _ => None,
         };
         if let Some(off) = off
-            && let Some(label) = unsafe { read_shared_string(ptr.add(off + ITEM_LABEL_OFFSET)) }
+            && let Some(label) = unsafe { read_label(ptr.add(off + ITEM_LABEL_OFFSET)) }
             && remove_labels.iter().any(|r| label.eq_ignore_ascii_case(r))
         {
             continue;
@@ -1653,6 +1662,68 @@ fn strip_menu_entries(entries: &mut Vec<MenuEntry>, remove_labels: &[&str], stri
             break;
         }
     }
+}
+
+/// What a boxed closure has captured, in words. The two counts of an `Rc` come before that.
+///
+/// # Safety
+///
+/// `closure` and `vtable` are a live `Rc<dyn Fn>` or `Box<dyn Fn>`.
+unsafe fn captured(closure: usize, vtable: usize) -> Option<Vec<u64>> {
+    const MOST_WORDS: usize = 32;
+    const MOST_OWNERS: u64 = 1 << 16;
+    let plausible = crate::utils::sys::is_plausible_ptr;
+    if !plausible(closure) || !plausible(vtable) {
+        return None;
+    }
+    let words = unsafe { *(vtable as *const usize).add(1) } / 8;
+    let at = closure as *const u64;
+    // An allocation has at least 16 bytes, and captures start with a pointer or an id.
+    let counts = words > 0 && unsafe { (1..MOST_OWNERS).contains(&*at) && (1..MOST_OWNERS).contains(&*at.add(1)) };
+    let at = if counts { unsafe { at.add(2) } } else { at };
+    Some(unsafe { std::slice::from_raw_parts(at, words.min(MOST_WORDS)) }.to_vec())
+}
+
+/// Whose menu the menu of a direct message is: its channel and who it is with. Phoenix's builder does not get them as
+/// plain arguments, but what the entries do needs the channel, so one of their closures has it.
+///
+/// # Safety
+///
+/// `entries` is Phoenix's live `&[MenuEntry]` of `len` entries.
+unsafe fn dm_of_menu(entries: *const u8, len: usize) -> Option<(u64, u64)> {
+    let stride = ENTRY_STRIDE.load(Ordering::Relaxed);
+    let rows: Vec<MenuChild> = (0..len)
+        .map(|at| {
+            let mut raw = MenuEntry([0u8; ENTRY_LIMIT]);
+            // SAFETY: the caller's promise, and an entry is `stride` bytes.
+            unsafe { core::ptr::copy_nonoverlapping(entries.add(at * stride), raw.0.as_mut_ptr(), stride) };
+            MenuChild::read(raw)
+        })
+        .collect();
+    if !rows.iter().any(|row| row.id.as_deref() == Some("close-dm")) {
+        return None;
+    }
+    let known = |channel: u64| Some((channel, crate::api::state::dm_recipient(channel)?));
+    let named = rows
+        .iter()
+        .filter_map(|row| row.id.as_deref()?.strip_prefix("devmode-copy-id-")?.parse().ok());
+    named.into_iter().find_map(known).or_else(|| {
+        rows.iter()
+            .filter(|row| row.entry.0[..8] == 2u64.to_ne_bytes())
+            .find_map(|row| {
+                let word = |at: usize| usize::from_ne_bytes(row.entry.0[at..at + 8].try_into().unwrap());
+                // SAFETY: an action entry owns an `Rc<dyn Fn>`, which only calls the boxed closure it has.
+                let captures = unsafe {
+                    let outer = captured(word(16), word(24))?;
+                    match outer[..] {
+                        [closure, vtable] => captured(closure as usize, vtable as usize)?,
+                        _ => outer,
+                    }
+                };
+                let mut ids = captures.into_iter().filter(|&word| extensions::is_snowflake(word));
+                ids.find_map(known)
+            })
+    })
 }
 
 /// Universal menu transformer invoked once per popup menu before `Menu::from_entries` or
@@ -1689,6 +1760,12 @@ fn transform_menu_slice(entries_ptr: *const u8, entries_len: usize) -> Option<(&
         let labels = unsafe { read_slice_labels(entries_ptr, entries_len) };
         let mut target = classify_menu(&labels)?;
         let mut ctx = extensions::live_context();
+        if target == "user-context"
+            // SAFETY: as for the labels.
+            && let Some((channel, user)) = unsafe { dm_of_menu(entries_ptr, entries_len) }
+        {
+            (ctx.channel_id, ctx.guild_id, ctx.user_id) = (channel, 0, user);
+        }
         if target == "message"
             && ctx.message_id != 0
             && CHAT_MSG_AUTHOR_FOR_MSG.load(Ordering::Acquire) == ctx.message_id
