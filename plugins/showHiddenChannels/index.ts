@@ -3,7 +3,7 @@ import { ChannelStore, GuildStore, UserStore, VoiceStateStore } from "@api/Store
 import { Devs, EquicordDevs } from "@utils/constants";
 import { log } from "@utils/Logger";
 import { openModal } from "@utils/modal";
-import { openExternal, setChannelLooks } from "@utils/native";
+import { openChannel, openExternal, setChannelLooks } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 import { timestampFromSnowflake } from "../shared/snowflake";
 
@@ -313,6 +313,11 @@ function revealChannel(
             permission_overwrites: originalOverwrites,
         });
     }
+    // Phoenix leaves a channel with this flag out of its list.
+    if (Number(ch.flags) & OBFUSCATED) {
+        ch.flags = Number(ch.flags) & ~OBFUSCATED;
+        ch.name = "No Access";
+    }
     // Phoenix would try to join it otherwise.
     const myId = getSelfId(selfId);
     if (isVoiceChannel(ch.type) && myId) {
@@ -490,6 +495,9 @@ definePlugin({
         READY: applyLooksSoon,
         GUILD_CREATE: applyLooksSoon,
         CHANNEL_CREATE: applyLooksSoon,
+        "equicord:channel-row-click"({ channelId }: { channelId: string; }) {
+            if (hiddenChannels.has(channelId)) openChannel?.(channelId, ChannelStore.getChannel(channelId)?.guild_id ?? null);
+        },
         CHANNEL_UPDATE: applyLooksSoon,
         "equicord:channel-select"({ channelId }: { channelId: string; }) {
             showLockScreen(channelId);

@@ -2,7 +2,7 @@
 //!
 //! Phoenix has two builders for a row. The list builds its text channels as leyline elements, and rows with a view of
 //! their own as GPUI elements. Both borrow the same state, which starts with what the row shows and has the channel's
-//! id in it.
+//! id in it. The list keeps an element it built, so what changes on it is a view of ours that draws itself again.
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::api::SharedString;
 use crate::components::gpui::{self, Div, Gpui};
@@ -19,6 +19,7 @@ use crate::components::theme_engine::hsl_to_rgba_u32;
 use crate::patches::better_activities;
 use crate::patches::locate::functions_referencing;
 use crate::plugin_api::member_list_decorators::rows::with_tooltip;
+use crate::plugin_api::message_decorations;
 use crate::plugins::natives;
 use crate::utils::arguments;
 use crate::utils::flow::{self, Holder};
@@ -195,13 +196,14 @@ unsafe fn dress(element: usize, state: *const u8) -> Option<usize> {
     if element == 0 || !ENABLED.load(Ordering::Relaxed) || !gpui::is_ready() || state.is_null() {
         return None;
     }
-    remember_view();
+    remember_view(Gpui::rendered_view_id(Gpui::main_window() as *mut c_void));
     // SAFETY: as in `indicate`, the locator saw this row read its channel's id from the same place.
-    let shown = Shown::of(unsafe { state.add(*CHANNEL.get()?).cast::<u64>().read_unaligned() })?;
+    let channel = unsafe { state.add(*CHANNEL.get()?).cast::<u64>().read_unaligned() };
+    let shown = Shown::of(channel);
     let native = better_activities::native()?;
     // SAFETY: the caller's promise, and the row is the kind of element the builders take.
     unsafe {
-        let row = if shown.dimmed() {
+        let row = if shown.as_ref().is_some_and(Shown::dimmed) {
             native.styled(element, |style| {
                 style.put(style.layout.opacity, 1u32);
                 style.put(style.layout.opacity + 4, DIMMED);
@@ -209,11 +211,29 @@ unsafe fn dress(element: usize, state: *const u8) -> Option<usize> {
         } else {
             element
         };
-        Some(match list_end(native, &shown) {
+        if message_decorations::hosts_views() {
+            return Some(message_decorations::append_drawn(
+                row,
+                Box::new(move |g| drawn_end(g, channel)),
+            ));
+        }
+        Some(match shown.and_then(|shown| list_end(native, &shown)) {
             Some(end) => native.push_element(row, end),
             None => row,
         })
     }
+}
+
+/// What the row of `channel` shows at this moment.
+fn drawn_end(g: &Gpui, channel: u64) -> Div {
+    remember_view(Gpui::rendered_view_id(Gpui::main_window() as *mut c_void));
+    Shown::of(channel)
+        .and_then(|shown| end(g, &shown, Some(channel)))
+        .unwrap_or_else(|| g.div())
+}
+
+fn clicked(channel: &str) {
+    crate::bridge::dispatch_event("equicord:channel-row-click", json!({ "channelId": channel }));
 }
 
 type ListRow = extern "C-unwind" fn(*const u8, usize, usize, usize, usize, usize, usize) -> usize;
@@ -236,24 +256,42 @@ extern "C-unwind" fn list_row(
         .unwrap_or(built)
 }
 
-/// The same as `list_end` for a row that is a GPUI element, without tooltips.
-fn end(g: &Gpui, typing: Option<&Indicator>, icon: Option<&'static str>) -> Option<Div> {
+/// The same as `list_end` for a row that is a GPUI element. Its tooltips take the clicks of the row, so only the row of a
+/// `channel` that a click can open has them.
+fn end(g: &Gpui, shown: &Shown, channel: Option<u64>) -> Option<Div> {
+    let typing = shown.typing.as_ref();
+    let icon = shown.look.as_ref().and_then(|look| look.icon);
+    let with_tooltip = |part: Div, kind: &str, tooltip: Option<&str>| {
+        let Some((channel, tooltip)) = channel.zip(tooltip) else {
+            return part;
+        };
+        let Ok(id) = gpui::interned(&format!("{kind}-{channel}")) else {
+            return part;
+        };
+        g.child(
+            part,
+            g.cover_button_owned(id, &channel.to_string(), tooltip, 0, clicked),
+        )
+    };
     if typing.is_none() && icon.is_none() {
         return None;
     }
-    let mut line = g.style(g.flex(g.div()), |style| {
-        style.put(style.layout.position, 1u8);
-        style.px::<1>(style.layout.inset, 0.0);
-        style.px::<1>(style.layout.inset + 8, 8.0);
-        style.px::<1>(style.layout.size + 8, ROW_HEIGHT);
-        style.put(style.layout.align_items, 4u8);
-        style.px::<2>(style.layout.gap, 3.0);
-    });
-    for url in typing.iter().flat_map(|typing| &typing.avatars) {
-        line = g.child(line, g.raster_image(url, AVATAR, AVATAR / 2.0));
-    }
-    if typing.is_some_and(|typing| typing.dots) {
-        for alpha in dot_alphas(now()) {
+    // Behind the buttons of a row in the list, and over the right end of a row that is wrapped whole.
+    let mut line = match channel {
+        Some(_) => part(g),
+        None => g.style(part(g), |style| {
+            style.put(style.layout.position, 1u8);
+            style.px::<1>(style.layout.inset, 0.0);
+            style.px::<1>(style.layout.inset + 8, 8.0);
+            style.px::<1>(style.layout.size + 8, ROW_HEIGHT);
+        }),
+    };
+    if let Some(typing) = typing {
+        let mut typers = part(g);
+        for url in &typing.avatars {
+            typers = g.child(typers, g.raster_image(url, AVATAR, AVATAR / 2.0));
+        }
+        for alpha in dot_alphas(now()).into_iter().filter(|_| typing.dots) {
             let dot = g.style(g.div(), |style| {
                 style.px::<1>(style.layout.size, DOT);
                 style.px::<1>(style.layout.size + 8, DOT);
@@ -261,18 +299,29 @@ fn end(g: &Gpui, typing: Option<&Indicator>, icon: Option<&'static str>) -> Opti
                 style.flex_shrink(0.0);
                 style.background([GREY[0], GREY[1], GREY[2], alpha]);
             });
-            line = g.child(line, dot);
+            typers = g.child(typers, dot);
         }
+        line = g.child(line, with_tooltip(typers, "typing", typing.tooltip.as_deref()));
     }
     if let Some(icon) = icon {
-        line = g.child(line, g.hover_icon(icon, MARK, GREY, GREY));
+        let mark = g.child(part(g), g.hover_icon(icon, MARK, GREY, GREY));
+        let tooltip = shown.look.as_ref().and_then(|look| look.tooltip.as_deref());
+        line = g.child(line, with_tooltip(mark, "look", tooltip));
     }
     Some(line)
 }
 
-fn remember_view() {
-    const MOST_VIEWS: usize = 4;
-    let view = Gpui::rendered_view_id(Gpui::main_window() as *mut c_void);
+fn part(g: &Gpui) -> Div {
+    g.style(g.flex(g.div()), |style| {
+        style.put(style.layout.position, 0u8);
+        style.put(style.layout.align_items, 4u8);
+        style.px::<2>(style.layout.gap, 3.0);
+        style.flex_shrink(0.0);
+    })
+}
+
+fn remember_view(view: u64) {
+    const MOST_VIEWS: usize = 16;
     if view == 0 {
         return;
     }
@@ -292,7 +341,7 @@ unsafe fn indicate(out: *mut [u64; 4], row: *const u8, app: *mut c_void) -> Opti
     if !ENABLED.load(Ordering::Relaxed) || !gpui::is_ready() || out.is_null() || row.is_null() {
         return None;
     }
-    remember_view();
+    remember_view(Gpui::rendered_view_id(Gpui::main_window() as *mut c_void));
     // SAFETY: the locator followed the id the row names its element with to this offset.
     let channel = unsafe { row.add(*CHANNEL.get()?).cast::<u64>().read_unaligned() };
     let shown = Shown::of(channel)?;
@@ -312,8 +361,7 @@ unsafe fn indicate(out: *mut [u64; 4], row: *const u8, app: *mut c_void) -> Opti
         });
         // SAFETY: the outer div takes over the element, and `out` gets the div instead.
         let mut outer = g.push_any(outer, unsafe { out.read() });
-        let icon = shown.look.as_ref().and_then(|look| look.icon);
-        if let Some(end) = end(&g, shown.typing.as_ref(), icon) {
+        if let Some(end) = end(&g, &shown, None) {
             outer = g.child(outer, end);
         }
         g.into_any(outer, out.cast());
@@ -553,7 +601,6 @@ mod tests {
     use super::*;
     use crate::utils::image::testing::load;
     use crate::utils::pins::{Address, Offset, Pins};
-    use serde_json::json;
 
     #[test]
     fn locates_the_channel_row() {

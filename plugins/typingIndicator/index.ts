@@ -1,9 +1,9 @@
 import { isPluginEnabled } from "@api/PluginManager";
 import { definePluginSettings } from "@api/Settings";
-import { RelationshipStore, SelectedChannelStore, UserStore } from "@api/Stores";
+import { ChannelStore, RelationshipStore, SelectedChannelStore, UserStore } from "@api/Stores";
 import { getUserAvatarUrl } from "@utils/avatars";
 import { Devs } from "@utils/constants";
-import { redrawChannelRows, setChannelTyping, watchChannelRows } from "@utils/native";
+import { openChannel, redrawChannelRows, setChannelTyping, watchChannelRows } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const IndicatorMode = {
@@ -174,5 +174,8 @@ definePlugin({
             if (message?.author?.id && typing.get(message.channel_id)?.delete(message.author.id)) show(message.channel_id);
         },
         "equicord:channel-select": showAll,
+        "equicord:channel-row-click"({ channelId }: { channelId: string; }) {
+            if (shown.has(channelId)) openChannel?.(channelId, ChannelStore.getChannel(channelId)?.guild_id ?? null);
+        },
     },
 });
