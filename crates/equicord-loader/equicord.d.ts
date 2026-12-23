@@ -166,7 +166,7 @@ declare namespace Equicord {
         | { type: "plugin_card"; name: string; isNew?: boolean; }
         | { type: "plugin_settings"; name: string; }
         | { type: "checkbox"; label: string; value: boolean; action: string; }
-        | { type: "text"; text: string; size?: number; weight?: number; color?: "text" | "muted" | "danger" | "positive" | "brand" | "link" | "warn" | string; width?: number; flexGrow?: number; }
+        | { type: "text"; text: string; size?: number; weight?: number; color?: "text" | "muted" | "danger" | "positive" | "brand" | "link" | "warn" | string; width?: number; flexGrow?: number; /** On messages, members and profiles. */ tooltip?: string; }
         | { type: "dot"; color?: string; size?: number; }
         | { type: "badge"; text: string; color?: string; bg?: string; }
         | { type: "user_mention"; userId: string; name?: string; }
@@ -865,6 +865,10 @@ declare namespace Equicord {
         showItemInFolder?(path: string): boolean;
         copyToClipboard?(text: string): boolean;
         readClipboard?(): string;
+        /** Whether a paste would bring files or a picture. Windows only. */
+        clipboardHasFiles?(): boolean;
+        /** The id of the message whose editor is open in a channel. Windows x64 only. */
+        editingMessage?(channelId: string): string | null;
         toggleDevTools?(): boolean;
         resolveTimeZone?(zone?: string, ms?: number): {
             valid: boolean;
@@ -1009,6 +1013,16 @@ declare namespace Equicord {
         drawnWithin?(messageId: string, ms: number): boolean;
         /** Opens the editor on your own message. False when the channel is not open. */
         editMessage?(channelId: string, messageId: string): boolean;
+        /** Opens Phoenix's Forward dialog for a message of an open channel. */
+        forwardMessage?(channelId: string, messageId: string): boolean;
+        /** Opens the thread of a message in an open channel, or the form to start one. */
+        openMessageThread?(channelId: string, messageId: string): boolean;
+        /** Opens Phoenix's report dialog for a message of an open channel. */
+        reportMessage?(channelId: string, messageId: string): boolean;
+        /** Ends the reply that waits in a channel's message box. Windows only for now, like closeEditor. */
+        closeReply?(channelId: string): boolean;
+        /** Closes the editor on a message without saving. */
+        closeEditor?(channelId: string): boolean;
         /** There when a before handler of "equicord:reply-before" is asked about each reply that starts, with
          * { messageId, channelId, guildId, authorId, mention, toggle }. Return it with mention or toggle changed. */
         asksBeforeReply?(): boolean;
@@ -1038,6 +1052,11 @@ declare namespace Equicord {
         watchReplies?(enabled: boolean): void;
         /** A short text at the end of the line that quotes the message a reply answers. */
         setReplyText?(messageId: string, text: string): void;
+        /** Sends "equicord:reply-name-shown" with { channelId, messageId, name } once for each name drawn in such a line, the
+         * name as Phoenix shows it and the ids of the reply. */
+        watchReplyNames?(enabled: boolean): void;
+        /** What to draw for a name of "equicord:reply-name-shown". */
+        setReplyName?(messageId: string, name: string, shown: string): void;
         /** Replaces `found` in the current channel's draft when it is still at `start`, a place in UTF-8 bytes. */
         replaceInDraft?(start: number, found: string, text: string): void;
         /** Sends "equicord:name-shown" with { guildId, userId, name, channelId, messageId } once for each name drawn in these
@@ -1058,6 +1077,14 @@ declare namespace Equicord {
         setSuggestedServerEmojis?(shown: "onlyUnicode" | "currentServer" | "all"): void;
         /** Suggests these emoji first, by id or for the others by name or character. Null for Phoenix's order. */
         setFavoriteEmojisFirst?(emojis: readonly string[] | null): void;
+        /** Keeps a picked sticker in the message box, as Phoenix does for one it shows there itself, in place of sending it. */
+        holdPickedStickers?(enabled: boolean): void;
+        /** Has draftUploads kept current, and "equicord:draft-uploads" sent with { channelId, count } when files are added to a
+         * message box or taken out. */
+        watchDraftUploads?(enabled: boolean): void;
+        /** The files that wait in a channel's message box. `url` shows a picture among them in a local message, for as long
+         * as it waits. Windows only for now. */
+        draftUploads?(channelId: string): { id: string; filename: string; url: string; size: number; width: number | null; height: number | null; }[];
         /** Whether reaction pickers open with Super Reaction on. For accounts with Nitro. */
         setSuperReactByDefault?(enabled: boolean): void;
         /** How many quick reactions the bar over a message has, up to 42. Null for Phoenix's three. */
@@ -1071,8 +1098,9 @@ declare namespace Equicord {
         /** Sends "equicord:reaction-shown" with { channelId, messageId, emoji, burst } once for each reaction drawn. The
          * emoji is its id, or its text when it is not custom. */
         watchReactions?(enabled: boolean): void;
-        /** The avatars drawn in a reaction button. False when it was not drawn yet. */
-        setReactors?(messageId: string, emoji: string, burst: boolean, avatars: string[]): boolean;
+        /** The avatars drawn in a reaction button. False when it was not drawn yet. With `clickable` a click on one sends
+         * "equicord:reactor-click" with { messageId, userId } and does not react, and a hover shows the name. */
+        setReactors?(messageId: string, emoji: string, burst: boolean, users: { id: string; avatar: string; name?: string; }[], clickable?: boolean): boolean;
     }
 
     type DataStoreKey = string | number | Date | DataStoreKey[];
@@ -1922,6 +1950,8 @@ declare const equicord: {
         pickJson(): Promise<string | null>;
         /** accept is a comma list like ".mp3,.wav", anything else allows every file. Null when cancelled, rejects past 32 MiB in total. */
         pickFiles(options?: { accept?: string; multiple?: boolean }): Promise<{ name: string; bytes: Uint8Array }[] | null>;
+        /** The files or the picture on the clipboard. Windows only, empty elsewhere. */
+        readClipboard(): Promise<{ name: string; bytes: Uint8Array }[]>;
         saveJson(defaultName: string, content: string): Promise<boolean>;
         /** False when cancelled. */
         saveBytes(defaultName: string, bytes: Uint8Array): Promise<boolean>;

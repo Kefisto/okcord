@@ -22,13 +22,19 @@ impl Rig {
                 const record = name => (...args) => {
                     calls.push([name, ...args]);
                     equicord.storage.set("calls", calls);
-                    return true;
+                    return name === "editingMessage" ? "EDITED" : true;
                 };
                 const natives = Object.fromEntries("NATIVES".split(" ").map(name => [name, record(name)]));
-                return { ...equicord, native: { ...equicord.native, readClipboard: () => "https://example.com/", ...natives } };
+                const commands = { ...equicord.commands, sendBotMessage: record("sendBotMessage") };
+                return { ...equicord, commands, native: { ...equicord.native, readClipboard: () => "https://example.com/", draftUploads: UPLOADS, ...natives } };
             })());
         "#
-        .replace("NATIVES", natives);
+        .replace("NATIVES", natives)
+        .replace("EDITED", FIRST)
+        .replace(
+            "UPLOADS",
+            r#"() => [{ id: "7", filename: "a.png", url: "https://upload.libdiscord.invalid/1/7", size: 9, width: 2, height: 3 }]"#,
+        );
         self.load(name, &["((equicord) => {\n", code, &stub].concat());
         self.pump();
     }
@@ -234,6 +240,29 @@ fn a_name_is_labelled_in_place_of_changing_the_message() {
 }
 
 #[test]
+fn the_name_above_a_reply_is_labelled_as_well() {
+    let mut rig = Rig::new();
+    log_in();
+    rig.with_natives("ShowMeYourName", "watchNames setNameLabel watchReplyNames setReplyName");
+    rig.pump();
+    assert_eq!(rig.last_call("ShowMeYourName", "watchReplyNames")[1], true);
+    let quoted = message(FIRST, OTHER, json!({ "guild_id": null }));
+    let reply = message(SECOND, SELF, json!({ "type": 19, "referenced_message": quoted }));
+    assert!(!matches!(
+        rig.before("MESSAGE_CREATE", &reply.to_string()),
+        Some(Verdict::Replace(_))
+    ));
+    let shown = json!({ "channelId": CHANNEL, "messageId": SECOND, "name": "Nick" });
+    rig.after("equicord:reply-name-shown", &shown.to_string());
+    assert_eq!(
+        rig.last_call("ShowMeYourName", "setReplyName"),
+        json!(["setReplyName", SECOND, "Nick", "Nick [1] (@nobody)"])
+    );
+    rig.disable("ShowMeYourName");
+    assert_eq!(rig.last_call("ShowMeYourName", "watchReplyNames")[1], false);
+}
+
+#[test]
 fn the_character_counter_hides_the_nitro_offer_while_it_runs() {
     let mut rig = Rig::new();
     log_in();
@@ -281,7 +310,7 @@ fn ctrl_and_the_arrows_walk_through_the_messages_to_reply_to() {
     let mut rig = Rig::new();
     log_in();
     crate::plugin_api::extensions::record_active_channel(CHANNEL.parse().unwrap());
-    rig.with_natives("QuickReply", "replyToMessage editMessage");
+    rig.with_natives("QuickReply", "replyToMessage editMessage closeReply closeEditor");
     message(FIRST, SELF, json!({ "content": "mine" }));
     message(SECOND, OTHER, json!({ "content": "theirs" }));
     let mut press = |key: &str, shift: bool| {
@@ -295,12 +324,19 @@ fn ctrl_and_the_arrows_walk_through_the_messages_to_reply_to() {
     press("up", false);
     press("up", false);
     press("up", true);
+    // Past the newest message the reply ends, and the walk starts over from there.
+    press("down", false);
+    press("down", false);
+    press("up", false);
+    press("down", true);
     let replies = rig.calls("QuickReply", "replyToMessage");
     assert_eq!(
         replies.iter().map(|call| call[2].clone()).collect::<Vec<_>>(),
-        [json!(SECOND), json!(FIRST)]
+        [SECOND, FIRST, SECOND, SECOND]
     );
+    assert_eq!(rig.calls("QuickReply", "closeReply"), [json!(["closeReply", CHANNEL])]);
     assert_eq!(rig.last_call("QuickReply", "editMessage")[2], FIRST);
+    assert_eq!(rig.calls("QuickReply", "closeEditor").len(), 1);
 }
 
 #[test]
@@ -365,9 +401,10 @@ fn a_search_result_menu_gets_the_rows_of_the_chat_menu() {
     log_in();
     rig.with_natives(
         "FullSearchContext",
-        "copyToClipboard editMessage replyToMessage openChannel",
+        "copyToClipboard editMessage replyToMessage openChannel forwardMessage openMessageThread reportMessage",
     );
     message(FIRST, SELF, json!({ "content": "found" }));
+    message(SECOND, OTHER, json!({ "content": "theirs" }));
     let mut menu = json!({
         "navId": "message", "navIds": ["message", "message-actions"], "channelId": CHANNEL, "guildId": GUILD,
         "messageId": FIRST, "userId": SELF,
@@ -380,7 +417,17 @@ fn a_search_result_menu_gets_the_rows_of_the_chat_menu() {
         .iter()
         .filter_map(|row| row["label"].as_str())
         .collect();
-    assert_eq!(&labels[..4], ["Add Reaction", "Edit Message", "Reply", "Copy Text"]);
+    assert_eq!(
+        &labels[..6],
+        [
+            "Add Reaction",
+            "Edit Message",
+            "Reply",
+            "Forward",
+            "Create Thread",
+            "Copy Text"
+        ]
+    );
     let on_message = json!({ "target": "message", "channelId": CHANNEL, "messageId": FIRST });
     rig.click(
         "context_menu",
@@ -392,6 +439,20 @@ fn a_search_result_menu_gets_the_rows_of_the_chat_menu() {
     rig.click("context_menu", "FullSearchContext", "vc-full-search-reply", on_message);
     assert_eq!(rig.last_call("FullSearchContext", "openChannel")[3], FIRST);
     assert_eq!(rig.last_call("FullSearchContext", "replyToMessage")[2], FIRST);
+    for (row, native) in [("forward", "forwardMessage"), ("thread", "openMessageThread")] {
+        let on_message = json!({ "target": "message", "channelId": CHANNEL, "messageId": FIRST });
+        rig.click(
+            "context_menu",
+            "FullSearchContext",
+            &format!("vc-full-search-{row}"),
+            on_message,
+        );
+        assert_eq!(rig.last_call("FullSearchContext", native)[2], FIRST);
+    }
+    assert!(!rows.to_string().contains("Report Message"));
+    menu["messageId"] = json!(SECOND);
+    menu["userId"] = json!(OTHER);
+    assert!(rig.patched_menu(&menu).to_string().contains("Report Message"));
 
     menu["children"][0][0] = json!({ "id": "reply", "label": "Reply", "native": 0 });
     let rows = rig.patched_menu(&menu);
@@ -449,4 +510,100 @@ fn role_colors_reach_only_the_places_that_are_on() {
         json!({ "chatMentions": true, "memberList": true, "messageText": 30 })
     );
     settings_model::set("plugins.RoleColorEverywhere.colorChatMessages", false);
+}
+
+#[test]
+fn a_picked_sticker_is_left_to_phoenix_where_it_can_wait() {
+    let mut rig = Rig::new();
+    log_in();
+    rig.with_natives("StickerPaste", "holdPickedStickers");
+    assert_eq!(rig.last_call("StickerPaste", "holdPickedStickers")[1], true);
+    let alone = json!({ "channelId": CHANNEL, "content": "", "nonce": "2", "stickerIds": ["5"] }).to_string();
+    assert!(!matches!(rig.before("equicord:send", &alone), Some(Verdict::Drop)));
+}
+
+#[test]
+fn reactions_show_who_reacted_and_a_click_on_one_opens_them() {
+    let mut rig = Rig::new();
+    log_in();
+    let reactors = json!([{ "id": OTHER, "username": "nobody", "avatar": "abc" }]).to_string();
+    crate::api::rest::set_test_mock(Some(move |_: &Value| {
+        Ok(crate::api::rest::Response {
+            status: 200,
+            headers: std::collections::BTreeMap::new(),
+            text: reactors.clone(),
+            bytes: reactors.clone().into_bytes(),
+        })
+    }));
+    rig.with_natives("WhoReacted", "watchReactions setReactors openUserProfile");
+    message(
+        FIRST,
+        SELF,
+        json!({ "reactions": [{ "emoji": { "id": null, "name": "x" }, "count": 1 }] }),
+    );
+    let drawn = json!({ "channelId": CHANNEL, "messageId": FIRST, "emoji": "x", "burst": false });
+    rig.after("equicord:reaction-shown", &drawn.to_string());
+    for _ in 0..100 {
+        if !rig.calls("WhoReacted", "setReactors").is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        rig.engine.fire_due_timers();
+    }
+    let call = rig.last_call("WhoReacted", "setReactors");
+    assert_eq!(call[1], FIRST);
+    assert_eq!(
+        (&call[4][0]["id"], &call[4][0]["name"]),
+        (&json!(OTHER), &json!("nobody"))
+    );
+    assert_eq!(call[5], true);
+    rig.after(
+        "equicord:reactor-click",
+        &json!({ "messageId": FIRST, "userId": OTHER }).to_string(),
+    );
+    assert_eq!(
+        rig.last_call("WhoReacted", "openUserProfile"),
+        json!(["openUserProfile", OTHER, GUILD])
+    );
+    crate::api::rest::clear_test_mock();
+}
+
+#[test]
+fn files_pasted_into_an_edit_do_not_reach_the_message_box() {
+    let mut rig = Rig::new();
+    log_in();
+    crate::plugin_api::extensions::record_active_channel(CHANNEL.parse().unwrap());
+    rig.with_natives("AddAttachments", "editingMessage clipboardHasFiles");
+    let paste = |rig: &mut Rig, ctrl: bool| {
+        let key = json!({ "key": "v", "keyChar": null, "ctrl": ctrl, "alt": false, "shift": false, "meta": false });
+        matches!(rig.before("equicord:keydown", &key.to_string()), Some(Verdict::Drop))
+    };
+    message(FIRST, OTHER, json!({}));
+    assert!(!paste(&mut rig, true), "someone else's message");
+    message(FIRST, SELF, json!({}));
+    assert!(paste(&mut rig, true));
+    assert!(!paste(&mut rig, false));
+    assert_eq!(rig.last_call("AddAttachments", "editingMessage")[1], CHANNEL);
+}
+
+#[test]
+fn a_preview_shows_the_files_that_wait_in_the_message_box() {
+    let mut rig = Rig::new();
+    log_in();
+    rig.with_natives("PreviewMessage", "watchDraftUploads");
+    assert_eq!(rig.last_call("PreviewMessage", "watchDraftUploads")[1], true);
+    rig.after(
+        "equicord:draft-uploads",
+        &json!({ "channelId": CHANNEL, "count": 1 }).to_string(),
+    );
+    rig.click(
+        "chat_button",
+        "PreviewMessage",
+        "preview-message",
+        json!({ "channelId": CHANNEL }),
+    );
+    let shown = rig.last_call("PreviewMessage", "sendBotMessage");
+    let file = &shown[2]["attachments"][0];
+    assert_eq!(file["proxy_url"], "https://upload.libdiscord.invalid/1/7", "{shown}");
+    assert_eq!(file["height"], 3);
 }

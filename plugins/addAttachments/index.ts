@@ -1,9 +1,10 @@
-import { pickFiles } from "@api/Files";
+import { pickFiles, readClipboardFiles } from "@api/Files";
+import { addKeyListener, type KeyboardEvent, removeKeyListener } from "@api/Keyboard";
 import { RestAPI } from "@api/RestAPI";
-import { ChannelStore, MessageStore, PermissionStore, UserStore } from "@api/Stores";
+import { ChannelStore, MessageStore, PermissionStore, SelectedChannelStore, UserStore } from "@api/Stores";
 import { Devs, PermissionsBits } from "@utils/constants";
 import { log } from "@utils/Logger";
-import { showToast } from "@utils/native";
+import { clipboardHasFiles, editingMessage, showToast } from "@utils/native";
 import definePlugin from "@utils/types";
 import { uploadFiles } from "@utils/upload";
 import { getRestMessage } from "../viewRaw/messageContext";
@@ -55,11 +56,37 @@ function canAddAttachments(msg: Record<string, any>) {
     );
 }
 
+/** Phoenix would put what is pasted into the message box, also while a message is being edited. */
+function onKeyDown(event: KeyboardEvent): void {
+    if (event.repeat || !event.ctrlKey || event.altKey || event.shiftKey || event.code !== "KeyV") return;
+    const channelId = SelectedChannelStore.getChannelId();
+    const messageId = channelId && editingMessage?.(channelId);
+    if (!messageId || !clipboardHasFiles?.()) return;
+    const message = MessageStore.getMessage(channelId, messageId);
+    if (!message || !canAddAttachments(message)) return;
+    event.preventDefault();
+    void readClipboardFiles().then(
+        files => files.length ? addAttachments(channelId, messageId, message.attachments?.length ?? 0, files) : undefined,
+        error => {
+            log.error("Failed to read the clipboard", error);
+            showToast?.("Failed to read the clipboard.", "critical");
+        },
+    );
+}
+
 definePlugin({
     name: "AddAttachments",
     description: "Allows you to add new attachments while editing messages",
     authors: [Devs.Lumap],
     isVencord: true,
+
+    start() {
+        if (editingMessage) addKeyListener("keydown", onKeyDown);
+    },
+
+    stop() {
+        removeKeyListener("keydown", onKeyDown);
+    },
 
     messagePopoverButton: {
         icon: "icons/Upload.svg",

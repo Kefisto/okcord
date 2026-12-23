@@ -121,6 +121,7 @@ static OWNED_LEFT_CLICK_CALLBACK: CallbackVtable = CallbackVtable {
 };
 static MESSAGE_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_id_click_event::<true> as *const c_void);
 static ID_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_id_click_event::<false> as *const c_void);
+static KEPT_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_kept_click_event as *const c_void);
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 static SEEK_CLICK_CALLBACK: CallbackVtable = CallbackVtable::new(on_seek_click_event as *const c_void);
 static HOVER_MOVE_CALLBACK: CallbackVtable = CallbackVtable::new(on_hover_move_event as *const c_void);
@@ -393,6 +394,48 @@ unsafe extern "C-unwind" fn on_id_click_event<const MESSAGE: bool>(
     // SAFETY: `attach_left_click_ids` stores a `fn([u64; 2], *mut c_void)` in the first word.
     let handler = unsafe { transmute::<usize, fn([u64; 2], *mut c_void)>(handler) };
     handler([first as u64, second as u64], app);
+}
+
+unsafe extern "C-unwind" fn on_kept_click_event(
+    listener: *const [usize; 3],
+    event: *const [f32; 2],
+    phase: u8,
+    hitbox: *const u8,
+    window: *mut c_void,
+    app: *mut c_void,
+) {
+    // SAFETY: gpui passes the MouseDownEvent and the Hitbox of the listening element.
+    if !unsafe { is_left_press_inside(event, phase, hitbox) } {
+        return;
+    }
+    stop_propagation(window, app);
+    // SAFETY: `attach_kept_click_ids` stores a `fn([u64; 2], *mut c_void)` and two ids.
+    let (handler, ids) = unsafe {
+        let [handler, first, second] = *listener;
+        (
+            transmute::<usize, fn([u64; 2], *mut c_void)>(handler),
+            [first as u64, second as u64],
+        )
+    };
+    handler(ids, app);
+}
+
+/// Keeps a mouse event from what is painted under the element whose listener calls this.
+fn stop_propagation(window: *mut c_void, app: *mut c_void) {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let layout = super::surface_hooks::surface_input::POINTER
+        .get()
+        .map(|sites| &sites.event);
+    #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+    let layout = super::surface_native_input::sites().map(|sites| &sites.event);
+    #[cfg(any(all(any(windows, target_os = "linux"), target_arch = "x86_64"), target_os = "macos"))]
+    if let Some(layout) = layout {
+        use crate::plugin_api::surface_classes::STOP_PROPAGATION;
+        // SAFETY: a listener gets the live Window and App, whose flags the locator checked.
+        unsafe { layout.control.apply(window as usize, app as usize, STOP_PROPAGATION) };
+    }
+    #[cfg(not(any(all(any(windows, target_os = "linux"), target_arch = "x86_64"), target_os = "macos")))]
+    let _ = (window, app);
 }
 
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
@@ -1438,6 +1481,15 @@ impl Gpui {
             div,
             || [handler as usize, ids[0] as usize, ids[1] as usize],
             &ID_CLICK_CALLBACK,
+        )
+    }
+
+    /// `attach_left_click_ids` that the elements under this one do not hear.
+    pub fn attach_kept_click_ids(&self, div: Div, ids: [u64; 2], handler: fn([u64; 2], *mut c_void)) -> Div {
+        self.attach_mouse_up(
+            div,
+            || [handler as usize, ids[0] as usize, ids[1] as usize],
+            &KEPT_CLICK_CALLBACK,
         )
     }
 

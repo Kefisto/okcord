@@ -2,6 +2,7 @@
 //! reply and edit commands. Every surface is located and hooked on its own, so one that moved leaves the others.
 
 mod channels;
+pub(crate) mod edits;
 mod emojis;
 mod hover_bar;
 pub(crate) mod labels;
@@ -10,14 +11,17 @@ mod mention_avatars;
 mod mentions;
 pub(crate) mod names;
 pub(crate) mod pane;
+mod pane_steps;
 mod previews;
 mod quick_reactions;
 mod reactions;
 mod roles;
 mod row;
 mod search_menu;
+mod stickers;
 mod super_reactions;
 mod typing;
+pub(crate) mod uploads;
 
 use serde_json::Value;
 
@@ -93,8 +97,11 @@ pub fn install(image: &Image) -> Vec<String> {
         report("limit banner", limit_banner::install(image)),
         report("quick reaction count", quick_reactions::install(image)),
         report("search result menu", search_menu::install(image)),
+        report("draft uploads", uploads::install(image)),
+        report("sticker pick", stickers::install(image)),
         report("super reaction toggle", super_reactions::install(image)),
         report("reply and edit", pane::install(image)),
+        report("open edit", edits::install(image)),
     ]
 }
 

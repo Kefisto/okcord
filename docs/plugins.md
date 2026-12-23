@@ -87,6 +87,8 @@ Import the API like Equicord does. The `@api/*` and `@utils/*` modules are in `p
 | Know which message a reply was started for | `startedReply` from `@utils/native` | `plugins/voiceMessages` |
 | Watch the selection in the chat input, or replace a piece of the draft | the `equicord:draft-selection` event, `replaceInDraft` from `@utils/native` | `plugins/characterCounter`, `plugins/noMaskedUrlPaste` |
 | Draw another text for a name in chat, mentions and member lists | `watchNames` and `setNameLabel` from `@utils/native` with the `equicord:name-shown` event | `plugins/showMeYourName` |
+| Draw another name in the line above a reply | `watchReplyNames` and `setReplyName` from `@utils/native` with the `equicord:reply-name-shown` event | `plugins/showMeYourName` |
+| Take files or a picture from the clipboard on Windows, know which message is being edited | `readClipboardFiles` from `@api/Files`, `clipboardHasFiles` and `editingMessage` from `@utils/native` | `plugins/addAttachments` |
 | Add a short text to the line that quotes the message a reply answers | `watchReplies` and `setReplyText` from `@utils/native` | `plugins/replyTimestamp` |
 | Draw avatars in reaction buttons, on channel rows or in the typing line | `setReactors`, `setChannelTyping` and `setTypers` from `@utils/native` | `plugins/whoReacted`, `plugins/typingIndicator`, `plugins/typingTweaks` |
 | Show your own activity next to Phoenix's games, music and custom status | `setLocalActivity` from `@utils/native` | `plugins/richPresence` |

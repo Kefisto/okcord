@@ -1,19 +1,22 @@
 //! Reply and Edit Message as Phoenix runs them itself. Its message menu, hover bar and keybinds all end in one function
 //! of the chat pane, `run(&(pane, window, context), command, message, shift)`.
 //!
-//! That function was found by PhoeCord (GPL-3.0-or-later).
+//! That function was found by PhoeCord (GPL-3.0-or-later). What ends a reply or an edit and what reports a message are
+//! functions of their own, see `pane_steps`.
 
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::ops::ControlFlow;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use iced_x86::{Mnemonic, OpKind, Register};
 use serde_json::{Value, json};
 
+use super::pane_steps::{self, Steps};
 use crate::api::gateway::{self, Verdict};
 use crate::components::gpui::Gpui;
+use crate::patches::better_upload_button;
 use crate::patches::locate::functions_referencing;
 use crate::patches::open_channel::{self, Vtable};
 use crate::plugin_api::composer;
@@ -29,6 +32,7 @@ use crate::utils::ops::{self, Op};
 const PANE: &str = "discord_desktop_chat::chat::pane::ChatPaneView";
 const REPLY: u8 = 0;
 const EDIT: u8 = 1;
+const MOST_COMMANDS: u8 = 32;
 /// The kinds of channel a reply shows no mention switch in, as the bits of Phoenix's own test.
 const DIRECT_KINDS: u64 = 0x4000a;
 const FEWEST_ACTIONS: usize = 8;
@@ -37,6 +41,9 @@ const MOST_STARTED: usize = 64;
 
 static RUN: AtomicUsize = AtomicUsize::new(0);
 static START_REPLY: AtomicUsize = AtomicUsize::new(0);
+static FORWARD: AtomicU8 = AtomicU8::new(0);
+static THREAD: AtomicU8 = AtomicU8::new(0);
+static STEPS: OnceLock<Steps> = OnceLock::new();
 static PANES: Mutex<Vec<(u64, [u64; 4])>> = Mutex::new(Vec::new());
 static STARTED: Mutex<Vec<Started>> = Mutex::new(Vec::new());
 
@@ -53,12 +60,23 @@ pub(crate) struct Started {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Command {
-    kind: u8,
-    message: u64,
-    shift: bool,
-    /// The caller chose the mention, so no plugin is asked.
-    decided: bool,
+    act: Act,
     pane: [u64; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Act {
+    Run {
+        kind: u8,
+        message: u64,
+        shift: bool,
+        /// The caller chose the mention, so no plugin is asked.
+        decided: bool,
+    },
+    CloseReply,
+    CloseEditor,
+    Report(u64),
+    AttachMenu,
 }
 
 thread_local! {
@@ -204,18 +222,34 @@ unsafe extern "C-unwind" fn in_pane(
     // borrows the pane, its window and its Context, the layout its own callers build on their stack.
     unsafe {
         let Command {
-            kind,
-            message,
-            shift,
-            decided,
+            act,
             pane: [id, counts, low, high],
         } = *command;
         let mut cx = [app as u64, id, counts, low, high];
-        let context = [pane as usize, window, cx.as_mut_ptr() as usize];
-        let run: extern "C-unwind" fn(*const [usize; 3], u8, u64, bool) = std::mem::transmute(run);
-        DECIDED.set(decided);
-        run(&context, kind, message, shift);
-        DECIDED.set(false);
+        match (act, STEPS.get()) {
+            (
+                Act::Run {
+                    kind,
+                    message,
+                    shift,
+                    decided,
+                },
+                _,
+            ) => {
+                let context = [pane as usize, window, cx.as_mut_ptr() as usize];
+                let run: extern "C-unwind" fn(*const [usize; 3], u8, u64, bool) = std::mem::transmute(run);
+                DECIDED.set(decided);
+                run(&context, kind, message, shift);
+                DECIDED.set(false);
+            }
+            (Act::CloseReply, Some(steps)) => steps.close_reply(pane, &mut cx),
+            (Act::CloseEditor, Some(steps)) => steps.close_editor(pane, &mut cx),
+            (Act::Report(message), Some(steps)) => steps.report(pane, message, &mut cx),
+            (Act::AttachMenu, _) => {
+                better_upload_button::open_menu(pane, window as *mut c_void, cx.as_mut_ptr().cast());
+            }
+            (_, None) => {}
+        }
     }
 }
 
@@ -254,21 +288,76 @@ fn pane_of(channel: u64) -> Option<[u64; 4]> {
         .map(|&(_, handle)| handle)
 }
 
-fn message_command(kind: u8, args: &Value) -> Result<Value, String> {
-    let (Some(channel), Some(message)) = (super::id(&args[0]), super::id(&args[1])) else {
-        return Err("expected a channel id and a message id".to_owned());
-    };
+/// The entity of the pane that shows `channel`.
+pub(super) fn entity_of(channel: u64) -> Option<u64> {
+    pane_of(channel).map(|handle| handle[0])
+}
+
+fn act(channel: &Value, act: Act) -> Result<Value, String> {
+    let channel = super::id(channel).ok_or("expected a channel id")?;
     let Some(pane) = pane_of(channel).filter(|_| open_channel::update_entity().is_some()) else {
         return Ok(Value::Bool(false));
     };
-    let command = Command {
-        kind,
-        message,
-        shift: args[2]["shift"] == true || args[2]["mention"] == false,
-        decided: args[2]["mention"].is_boolean(),
-        pane,
+    Ok(Value::Bool(run_on_app(move |app| send(app, Command { act, pane }))))
+}
+
+/// Whether a pane that was drawn takes commands.
+pub(crate) fn takes_commands() -> bool {
+    RUN.load(Ordering::Relaxed) != 0 && open_channel::update_entity().is_some()
+}
+
+/// Opens the menu of the button left of a channel's message box.
+pub(crate) fn open_attach_menu(channel: &str) -> Result<(), String> {
+    act(&Value::String(channel.to_owned()), Act::AttachMenu).map(|_| ())
+}
+
+fn message_command(kind: u8, args: &Value) -> Result<Value, String> {
+    let message = super::id(&args[1]).ok_or("expected a message id")?;
+    act(
+        &args[0],
+        Act::Run {
+            kind,
+            message,
+            shift: args[2]["shift"] == true || args[2]["mention"] == false,
+            decided: args[2]["mention"].is_boolean(),
+        },
+    )
+}
+
+/// The command whose arm forms the address of `text`, straight or behind its first branches.
+fn command_with(image: &Image, runner: usize, text: &[u8]) -> Result<u8, String> {
+    const REACH: usize = 0x140;
+    const TAIL: usize = 0x40;
+    let forms = |from: usize, reach: usize| {
+        let code = ops::code(image, from, from + reach);
+        let last = code
+            .iter()
+            .position(|insn| matches!(insn.op, Op::Jump(_) | Op::Return))
+            .unwrap_or(code.len());
+        let hit = code[..last]
+            .iter()
+            .any(|insn| matches!(insn.op, Op::Address { target, .. } if image.read(target, text.len()) == Some(text)));
+        let branches: Vec<usize> = code[..last]
+            .iter()
+            .filter_map(|insn| match insn.op {
+                Op::Branch(target) => Some(target),
+                _ => None,
+            })
+            .collect();
+        (hit, branches)
     };
-    Ok(Value::Bool(run_on_app(move |app| send(app, command))))
+    let found: Vec<u8> = (0..MOST_COMMANDS)
+        .map_while(|command| Some((command, arm(image, runner, command).ok()?)))
+        .filter(|&(_, at)| {
+            let (hit, branches) = forms(at, REACH);
+            hit || branches.into_iter().any(|branch| forms(branch, TAIL).0)
+        })
+        .map(|(command, _)| command)
+        .collect();
+    match found[..] {
+        [one] => Ok(one),
+        _ => Err(format!("{} message commands use {}", found.len(), text.escape_ascii())),
+    }
 }
 
 type StartReply = extern "C-unwind" fn(usize, u64, bool, bool);
@@ -368,18 +457,58 @@ pub(super) fn install(image: &Image) -> Result<String, String> {
     RUN.store(runner, Ordering::Release);
     natives::register("replyToMessage", |args| message_command(REPLY, args));
     natives::register("editMessage", |args| message_command(EDIT, args));
+    let mut left_out = Vec::new();
+    // The runner hands a forward the place it was asked from, and a new thread the kind of thing it starts at.
+    match command_with(image, runner, b"message-actions") {
+        Ok(kind) => {
+            FORWARD.store(kind, Ordering::Relaxed);
+            natives::register("forwardMessage", |args| {
+                message_command(FORWARD.load(Ordering::Relaxed), args)
+            });
+        }
+        Err(error) => left_out.push(error),
+    }
+    match command_with(image, runner, b"Message") {
+        Ok(kind) => {
+            THREAD.store(kind, Ordering::Relaxed);
+            natives::register("openMessageThread", |args| {
+                message_command(THREAD.load(Ordering::Relaxed), args)
+            });
+        }
+        Err(error) => left_out.push(error),
+    }
+    let (steps, refused) = pane_steps::locate(image);
+    left_out.extend(refused);
+    let _ = STEPS.set(steps);
+    if steps.set_reply.is_some() {
+        natives::register("closeReply", |args| act(&args[0], Act::CloseReply));
+    }
+    if steps.close_editor.is_some() {
+        natives::register("closeEditor", |args| act(&args[0], Act::CloseEditor));
+    }
+    if steps.report.is_some() {
+        natives::register("reportMessage", |args| {
+            let message = super::id(&args[1]).ok_or("expected a message id")?;
+            act(&args[0], Act::Report(message))
+        });
+    }
     let asks = match ask_before_reply(image, reply) {
         Ok(()) => format!("asked at {:#x}", reply - image.base),
         Err(error) => format!("mentions left alone ({error})"),
     };
-    Ok(format!("at {:#x}, {asks}", runner - image.base))
+    let left_out = left_out.iter().map(|error| format!(", without one ({error})"));
+    Ok(format!(
+        "at {:#x}, {asks}{}",
+        runner - image.base,
+        left_out.collect::<String>()
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::utils::image::testing::load;
-    use crate::utils::pins::{Address, Pins};
+    use crate::utils::pins::{Address, Index, Pins};
 
     #[test]
     fn locates_the_reply_and_edit_commands() {
@@ -400,6 +529,10 @@ mod tests {
             let mut pins = Pins::open(&image, "chat_pane");
             pins.pin("runner", Address(runner - image.base));
             pins.pin("reply", Address(reply - image.base));
+            for (name, text) in [("forward", b"message-actions".as_slice()), ("thread", b"Message")] {
+                let command = command_with(&image, runner, text).expect(variable);
+                pins.pin(name, Index(command.into()));
+            }
         }
     }
 

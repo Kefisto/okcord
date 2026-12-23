@@ -557,6 +557,32 @@ fn host<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>, name: &str) -> rquickjs::Resul
             });
         })?,
     )?;
+    #[cfg(windows)]
+    {
+        let owner = name.to_owned();
+        host.set(
+            "clipboardFiles",
+            Function::new(ctx.clone(), move |id: u32| {
+                let plugin = owner.clone();
+                std::thread::spawn(move || {
+                    let file =
+                        |(name, bytes): (String, Vec<u8>)| json!({ "name": name, "bytesBase64": b64_encode(&bytes) });
+                    let payload = crate::utils::clipboard::files().map_or_else(
+                        |error| json!({ "file": true, "error": error }),
+                        |files| {
+                            let files: Vec<Value> = files.into_iter().map(file).collect();
+                            json!({ "file": true, "files": files })
+                        },
+                    );
+                    super::send(Task::Settled {
+                        plugin,
+                        id,
+                        json: payload.to_string(),
+                    });
+                });
+            })?,
+        )?;
+    }
     let owner = name.to_owned();
     host.set(
         "readUpload",

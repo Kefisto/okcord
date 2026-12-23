@@ -1,11 +1,11 @@
 import { findGroupChildrenByChildId } from "@api/ContextMenu";
 import * as DataStore from "@api/DataStore";
 import { definePluginSettings, migratePluginSetting, SettingsStore } from "@api/Settings";
-import { MessageStore, RelationshipStore, StreamerModeStore, UserStore } from "@api/Stores";
+import { ChannelStore, MessageStore, RelationshipStore, StreamerModeStore, UserStore } from "@api/Stores";
 import { getLegacyUserSetting } from "@api/UserSettings";
 import { Devs, EquicordDevs } from "@utils/constants";
 import { openModal } from "@utils/modal";
-import { setNameLabel, watchNames } from "@utils/native";
+import { setNameLabel, setReplyName, watchNames, watchReplyNames } from "@utils/native";
 import definePlugin, { OptionType } from "@utils/types";
 
 const CUSTOM_NICKNAMES_KEY = "SMYNCustomNicknames";
@@ -391,7 +391,7 @@ function rewriteMessageNames(msg: Record<string, any>): boolean {
         }
     }
 
-    if (settings.store.replies && msg.referenced_message?.author) {
+    if (!watchReplyNames && settings.store.replies && msg.referenced_message?.author) {
         const refMsg = msg.referenced_message;
         const refWebhook = Boolean(refMsg.webhook_id && !refMsg.interaction);
         const refNick = typeof refMsg.member?.nick === "string" ? refMsg.member.nick : null;
@@ -474,10 +474,25 @@ function labelName({ guildId, userId, name, channelId, messageId }: ShownName): 
     });
 }
 
+function labelReply({ channelId, messageId, name }: { channelId: string; messageId: string; name: string; }): void {
+    const reply = MessageStore.getMessage(channelId, messageId);
+    const reference = reply?.message_reference;
+    const quoted = reply?.referenced_message
+        ?? (reference?.message_id ? MessageStore.getMessage(reference.channel_id ?? channelId, reference.message_id) : undefined);
+    if (!quoted?.author) return;
+    const { global_name, username, id } = quoted.author;
+    const guildId = reply?.guild_id ?? ChannelStore.getChannel(channelId)?.guild_id;
+    const known = [global_name, username, RelationshipStore.getRelationship(id)?.nickname].includes(name);
+    const isWebhook = Boolean(quoted.webhook_id && !quoted.interaction);
+    const formatted = formatAuthorName(quoted.author, guildId && !known ? name : null, Boolean(guildId), isWebhook);
+    if (formatted && formatted !== name) setReplyName?.(messageId, name, formatted);
+}
+
 /** Also asks about every name again. */
 function watch(): void {
-    const { messages, mentions, memberList } = settings.store;
+    const { messages, mentions, memberList, replies } = settings.store;
     watchNames?.({ messages, mentions, memberList });
+    watchReplyNames?.(replies);
 }
 
 async function saveCustomNickname(userId: string, nickname: string): Promise<void> {
@@ -566,12 +581,14 @@ definePlugin({
     stop() {
         SettingsStore.removePrefixChangeListener("plugins.ShowMeYourName", watch);
         watchNames?.({});
+        watchReplyNames?.(false);
         running = false;
         customNicknames = {};
     },
 
     gateway: {
         "equicord:name-shown": labelName,
+        "equicord:reply-name-shown": labelReply,
         "equicord:streamer-mode": watch,
         RELATIONSHIP_UPDATE() {
             settings.store.triggerNameRerender = !settings.store.triggerNameRerender;

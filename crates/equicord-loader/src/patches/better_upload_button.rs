@@ -1,16 +1,19 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use iced_x86::Mnemonic;
 
 use super::locate::{read_u32, x86_code, x86_entry, x86_has_immediate};
 use crate::api::settings_model;
+use crate::components::gpui::{self, Div, Gpui};
 use crate::utils::arm64::{self, Ins};
-use crate::utils::hook::Hook;
-use crate::utils::image::{Branch, Image};
+use crate::utils::hook::{Hook, replace_direct_call};
+use crate::utils::image::{Branch, Callees, Image};
 
 static UPLOAD_BTN_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static CHILD: AtomicUsize = AtomicUsize::new(0);
+static RIGHT_CLICKS: AtomicBool = AtomicBool::new(false);
 
 pub fn locate_better_upload_button(image: &Image) -> Result<usize, String> {
     let closers = image.functions_in_file(b"chat/actions/pickers.rs");
@@ -66,7 +69,105 @@ pub fn locate_better_upload_button(image: &Image) -> Result<usize, String> {
     }
 }
 
-// Phoenix's button only hears the left button, so Shift stands in for Vencord's right click.
+/// The functions that hand out a closure which ends in a call of `target`.
+fn listeners(image: &Image, target: usize) -> BTreeSet<usize> {
+    const LEAF: usize = 0x20;
+    const CALL_SLOTS: std::ops::RangeInclusive<usize> = 3..=5;
+    let bodies = image.callers(target).into_iter().filter_map(|site| {
+        // A leaf has no unwind entry, its vtable is what tells where it starts.
+        image.function_start(site).or_else(|| {
+            (site - LEAF..=site)
+                .rev()
+                .find(|&at| !image.pointer_refs(at).is_empty())
+        })
+    });
+    bodies
+        .flat_map(|body| image.pointer_refs(body))
+        .flat_map(|slot| CALL_SLOTS.map(move |call| slot - 8 * call))
+        .flat_map(|vtable| image.lea_refs(vtable))
+        .filter_map(|site| image.function_start(site))
+        .collect()
+}
+
+/// Where the composer puts the finished button into its row, a call of `Div::child`.
+fn locate_button_child(image: &Image, clicked: usize) -> Result<(usize, usize), String> {
+    const REACH: usize = 0x400;
+    let child = gpui::locate::basics(image)?.div_child;
+    let composers = image.functions_in_file(b"chat/composer.rs");
+    let presses = listeners(image, clicked)
+        .into_iter()
+        .flat_map(|pressed| listeners(image, pressed))
+        .flat_map(|registers| image.callers(registers))
+        .filter(|&site| composers.iter().any(|&(start, end)| (start..end).contains(&site)))
+        .collect::<BTreeSet<usize>>();
+    let [press] = presses.into_iter().collect::<Vec<_>>()[..] else {
+        return Err("the button's press listener is not clear".to_owned());
+    };
+    image
+        .branches(press, press + REACH, Callees::CALLS)
+        .into_iter()
+        .find(|&(_, target)| target == child)
+        .ok_or_else(|| "the button is not put into a row".to_owned())
+}
+
+type Child = unsafe extern "C-unwind" fn(*mut Div, *mut Div, *mut Div) -> *mut Div;
+
+#[cfg(target_arch = "x86_64")]
+unsafe extern "C-unwind" fn put_button(out: *mut Div, row: *mut Div, button: *mut Div) -> *mut Div {
+    if settings_model::get_or("plugins.BetterUploadButton.enabled", false) && gpui::is_ready() {
+        let channel = crate::plugin_api::chat_buttons::composer_channel();
+        // SAFETY: Phoenix hands the finished button over by pointer, which stays its owner's until the call below.
+        unsafe { button.write(Gpui.attach_right_click_owned(button.read(), &channel.to_string(), on_right_click)) };
+    }
+    // SAFETY: set before the call was replaced.
+    let original: Child = unsafe { std::mem::transmute(CHILD.load(Ordering::Acquire)) };
+    unsafe { original(out, row, button) }
+}
+
+fn on_right_click(channel: &str, _app: *mut c_void) {
+    if let Err(error) = crate::chat::pane::open_attach_menu(channel) {
+        crate::log(&format!("BetterUploadButton: {error}"));
+    }
+}
+
+/// Opens the menu of the button, as a click does without the plugin.
+///
+/// # Safety
+///
+/// `pane` is a ChatPaneView leased to the caller, on the main thread, with its window and Context.
+pub(crate) unsafe fn open_menu(pane: *mut c_void, window: *mut c_void, cx: *mut c_void) {
+    let original = UPLOAD_BTN_TRAMP.load(Ordering::Acquire);
+    if original == 0 {
+        return;
+    }
+    // SAFETY: the trampoline of on_attach_click, which takes the pane, a click count, the window and the Context.
+    let click: extern "C-unwind" fn(*mut c_void, usize, *mut c_void, *mut c_void) =
+        unsafe { std::mem::transmute(original) };
+    click(pane, 1, window, cx);
+}
+
+#[cfg(target_arch = "x86_64")]
+fn hear_right_clicks(image: &Image, clicked: usize) -> Result<(), String> {
+    let (site, child) = locate_button_child(image, clicked)?;
+    replace_direct_call(image, site, child, put_button as *const () as usize, || {
+        CHILD.store(child, Ordering::Release);
+        Ok(())
+    })?;
+    RIGHT_CLICKS.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn hear_right_clicks(_image: &Image, _clicked: usize) -> Result<(), String> {
+    Err("not hooked on this architecture".to_owned())
+}
+
+// The menu opens through a command to the pane, which can be missing where the button was found.
+fn hears_right_clicks() -> bool {
+    RIGHT_CLICKS.load(Ordering::Relaxed) && crate::chat::pane::takes_commands()
+}
+
+// Where the button does not hear the right button, Shift stands in for it.
 fn shift_held() -> bool {
     let mut click = serde_json::Value::Null;
     crate::plugin_api::extensions::add_click_modifiers(&mut click);
@@ -76,7 +177,7 @@ fn shift_held() -> bool {
 extern "C" fn upload_button_click_count(click_count: usize) -> usize {
     if settings_model::get_or("plugins.BetterUploadButton.enabled", false) {
         match click_count {
-            1 if !shift_held() => 2,
+            1 if hears_right_clicks() || !shift_held() => 2,
             2 => 1,
             other => other,
         }
@@ -148,14 +249,23 @@ pub fn install(image: &Image) -> String {
     let detour = upload_button_detour as *const () as usize;
     #[cfg(all(target_arch = "x86_64", not(windows)))]
     let detour = eq_upload_button_entry as *const () as usize;
-    match locate_better_upload_button(image) {
+    let located = locate_better_upload_button(image);
+    let right_clicks = match located {
+        Ok(target) => hear_right_clicks(image, target),
+        Err(_) => Ok(()),
+    };
+    match located {
         // SAFETY: `target` starts on_attach_click. The detour forwards all four arguments, the SysV entry keeps every
         // argument register and the stack and only swaps click_count.
         Ok(target) => match unsafe { Hook::install(target, detour, &UPLOAD_BTN_TRAMP) } {
             Ok(h) => {
                 std::mem::forget(h);
+                let menu = match right_clicks {
+                    Ok(()) => "menu on right click".to_owned(),
+                    Err(error) => format!("menu on Shift and click ({error})"),
+                };
                 format!(
-                    "BetterUploadButton: hooked on_attach_click at {:#x}",
+                    "BetterUploadButton: hooked on_attach_click at {:#x}, {menu}",
                     target - image.base
                 )
             }
@@ -178,7 +288,11 @@ mod tests {
             };
             let at = |address: usize| Address(address - image.base);
             let mut pins = Pins::open(&image, "better_upload_button");
-            pins.pin("on_attach_click", locate_better_upload_button(&image).ok().map(at));
+            let clicked = locate_better_upload_button(&image);
+            pins.pin("on_attach_click", clicked.clone().ok().map(at));
+            let child = clicked.and_then(|clicked| locate_button_child(&image, clicked));
+            assert!(variable != "EQUICORD_TEST_PE" || child.is_ok(), "{child:?}");
+            pins.pin("button_child", child.ok().map(|(site, _)| at(site)));
         }
     }
 }

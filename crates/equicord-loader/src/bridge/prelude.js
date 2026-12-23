@@ -1817,6 +1817,14 @@
                     host.pickFiles(id, String(accept), Boolean(multiple));
                 });
             },
+            readClipboard() {
+                if (!host.clipboardFiles) return Promise.resolve([]);
+                return new Promise((resolve, reject) => {
+                    const id = host.requestId();
+                    requests.set(id, { resolve, reject, file: "pickFiles" });
+                    host.clipboardFiles(id);
+                });
+            },
             saveJson(defaultName, content) {
                 return new Promise((resolve, reject) => {
                     const id = host.requestId();

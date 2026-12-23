@@ -104,6 +104,6 @@ definePlugin({
             || UserProfileStore.getUserProfile(author.id)?.pronouns
             || cache.get(author.id);
         const text = raw && formatPronouns(raw);
-        return text ? { type: "text", text: `\u2022 ${text}`, size: 12, color: "muted" } : null;
+        return text ? { type: "text", text: `\u2022 ${text}`, size: 12, color: "muted", tooltip: "Pronouns" } : null;
     },
 });

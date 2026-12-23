@@ -1,9 +1,11 @@
-//! The avatar in front of a user's mention. Phoenix draws a custom emoji in a message as an inline item that names the
-//! emoji by its id, and asks one function for the address of its picture. The avatar is such an item under the user's
-//! id, and that function answers with the avatar for it. No emoji has the id of a user.
+//! The avatar in front of a user's mention and the icon behind a role's. Phoenix draws a custom emoji in a message as an
+//! inline item that names the emoji by its id, and asks one function for the address of its picture. The avatar is such
+//! an item under the user's id, and that function answers with the avatar for it. No emoji has the id of a user or a
+//! role.
 //!
 //! Adapted from PhoeCord (GPL-3.0-or-later).
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
 use std::ops::ControlFlow;
 use std::sync::Mutex;
@@ -33,7 +35,10 @@ static INLINE: AtomicUsize = AtomicUsize::new(0);
 static ADDRESS: AtomicUsize = AtomicUsize::new(0);
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static WITHOUT_AT_SIGN: AtomicBool = AtomicBool::new(false);
+/// The address of a picture by the id its item has.
 static AVATARS: Mutex<Option<HashMap<u64, String>>> = Mutex::new(None);
+/// The icon of a role, None for one without.
+static ICONS: Mutex<Option<HashMap<u64, Option<String>>>> = Mutex::new(None);
 
 /// A `String` of Phoenix's.
 #[repr(C)]
@@ -68,23 +73,88 @@ fn avatar(user: u64) -> String {
     }
 }
 
+fn role_icon(guild: &Value, role: u64) -> Option<String> {
+    let id = role.to_string();
+    let mut roles = guild["roles"].as_array()?.iter();
+    let icon = roles.find(|role| role["id"] == id.as_str())?["icon"].as_str()?;
+    Some(format!(
+        "https://cdn.discordapp.com/role-icons/{id}/{icon}.webp?size=48"
+    ))
+}
+
+/// The id a member's item has. Who has an avatar of its own on this server gets one that differs from server to server.
+fn item_of(guild: u64, user: u64, avatar: Option<&str>) -> (u64, Option<String>) {
+    let Some(hash) = avatar else {
+        return (user, None);
+    };
+    let address = format!("https://cdn.discordapp.com/guilds/{guild}/users/{user}/avatars/{hash}.webp?size=48");
+    (user ^ guild.rotate_left(21), Some(address))
+}
+
+fn keep(id: u64, address: Option<String>, otherwise: impl FnOnce() -> String) {
+    let mut avatars = AVATARS.lock().unwrap_or_else(|error| error.into_inner());
+    let avatars = avatars.get_or_insert_default();
+    if avatars.len() >= MOST_USERS {
+        avatars.clear();
+    }
+    match address {
+        Some(address) => _ = avatars.insert(id, address),
+        None => _ = avatars.entry(id).or_insert_with(otherwise),
+    }
+}
+
 /// Puts the avatar of a mentioned user into the text that is being built.
 ///
 /// # Safety
 ///
 /// `builder` and `style` are what Phoenix passes with a mention's run.
-pub(super) unsafe fn before_mention(builder: usize, user: u64, style: *const Style) {
-    let inline = INLINE.load(Ordering::Acquire);
-    if !ENABLED.load(Ordering::Relaxed) || inline == 0 || user == 0 {
+pub(super) unsafe fn before_mention(builder: usize, guild: u64, user: u64, style: *const Style) {
+    if !ENABLED.load(Ordering::Relaxed) || user == 0 {
         return;
     }
-    {
-        let mut avatars = AVATARS.lock().unwrap_or_else(|error| error.into_inner());
-        let avatars = avatars.get_or_insert_default();
-        if avatars.len() >= MOST_USERS {
-            avatars.clear();
+    let (id, own) = item_of(guild, user, super::roles::member_avatar(guild, user).as_deref());
+    keep(id, own, || avatar(user));
+    // SAFETY: the caller's promise.
+    unsafe { push_picture(builder, id, style) };
+}
+
+/// Puts the icon of a mentioned role behind its name.
+///
+/// # Safety
+///
+/// `builder` and `style` are what Phoenix passes with a mention's run.
+pub(super) unsafe fn after_role(builder: usize, guild: u64, role: u64, style: *const Style) {
+    if !ENABLED.load(Ordering::Relaxed) || guild == 0 || role == 0 {
+        return;
+    }
+    let icon = {
+        let mut icons = ICONS.lock().unwrap_or_else(|error| error.into_inner());
+        let icons = icons.get_or_insert_default();
+        if icons.len() >= MOST_USERS {
+            icons.clear();
         }
-        avatars.entry(user).or_insert_with(|| avatar(user));
+        if let Entry::Vacant(icon) = icons.entry(role) {
+            let guild = crate::api::state::query("guild", &guild.to_string(), "");
+            if guild["roles"].is_array() {
+                icon.insert(role_icon(&guild, role));
+            }
+        }
+        icons.get(&role).cloned().flatten()
+    };
+    if let Some(icon) = icon {
+        keep(role, Some(icon), String::new);
+        // SAFETY: the caller's promise.
+        unsafe { push_picture(builder, role, style) };
+    }
+}
+
+/// # Safety
+///
+/// `builder` and `style` are what Phoenix passes with a mention's run.
+unsafe fn push_picture(builder: usize, id: u64, style: *const Style) {
+    let inline = INLINE.load(Ordering::Acquire);
+    if inline == 0 {
+        return;
     }
     let mut item = Item {
         kind: EMOJI,
@@ -93,7 +163,7 @@ pub(super) unsafe fn before_mention(builder: usize, user: u64, style: *const Sty
             pointer: std::ptr::dangling(),
             len: 0,
         },
-        id: user,
+        id,
         animated: 1,
         rest: [0; 3],
     };
@@ -246,7 +316,11 @@ pub(super) fn install(image: &Image) -> Result<String, String> {
     natives::register("setMentionAvatars", |args| {
         ENABLED.store(args[0].is_object(), Ordering::Relaxed);
         WITHOUT_AT_SIGN.store(args[0]["showAtSymbol"] == false, Ordering::Relaxed);
+        if args[0].is_object() {
+            super::roles::watch();
+        }
         *AVATARS.lock().unwrap_or_else(|error| error.into_inner()) = None;
+        *ICONS.lock().unwrap_or_else(|error| error.into_inner()) = None;
         crate::plugin_api::message_decorations::request_redraw();
         Ok(Value::Null)
     });
@@ -258,6 +332,18 @@ mod tests {
     use super::*;
     use crate::utils::image::testing::load;
     use crate::utils::pins::{Address, Pins};
+
+    #[test]
+    fn a_picture_is_the_one_of_the_server_where_it_has_one() {
+        let guild = serde_json::json!({ "roles": [{ "id": "7", "icon": "ab" }, { "id": "8", "icon": null }] });
+        let icon = role_icon(&guild, 7).unwrap();
+        assert_eq!(icon, "https://cdn.discordapp.com/role-icons/7/ab.webp?size=48");
+        assert!(role_icon(&guild, 8).is_none() && role_icon(&guild, 9).is_none());
+        assert_eq!(item_of(5, 6, None), (6, None));
+        let (one, address) = item_of(5, 6, Some("cd"));
+        assert!(address.unwrap().contains("/guilds/5/users/6/avatars/cd.webp"));
+        assert_ne!(one, item_of(9, 6, Some("cd")).0);
+    }
 
     #[test]
     fn locates_the_inline_item_push_and_the_emoji_address() {

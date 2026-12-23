@@ -6649,7 +6649,10 @@ fn pronouns_and_timeouts_are_drawn_on_messages_from_history() {
     let render = || resolve_nodes(DECORATION, CHANNEL, MESSAGE, visible_for_slot(DECORATION));
     render();
     rig.pump();
-    let texts: BTreeMap<String, String> = render()
+    let entries = render();
+    let pronouns = entries.iter().find(|entry| entry.id == "UserMessagesPronouns").unwrap();
+    assert_eq!(pronouns.meta["node"]["tooltip"], "Pronouns");
+    let texts: BTreeMap<String, String> = entries
         .into_iter()
         .map(|entry| {
             (

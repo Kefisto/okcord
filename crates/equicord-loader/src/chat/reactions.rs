@@ -13,9 +13,10 @@ use std::sync::{Mutex, OnceLock};
 use serde_json::{Value, json};
 
 use crate::api::SharedString;
-use crate::components::gpui::Gpui;
+use crate::components::gpui::{self, Gpui};
 use crate::patches::better_activities::{self, Child};
 use crate::patches::locate::functions_referencing;
+use crate::plugin_api::message_decorations;
 use crate::plugins::natives;
 use crate::utils::arguments;
 use crate::utils::flow::{self, Holder};
@@ -29,8 +30,11 @@ const KEY_TO_MESSAGE: i64 = 0x68;
 const MOST_KEY: usize = 256;
 const MOST_REACTIONS: usize = 2048;
 const MOST_AVATARS: usize = 5;
+const MOST_NAMES: usize = 20;
+const PLACES: [&str; MOST_AVATARS] = ["reactor-0", "reactor-1", "reactor-2", "reactor-3", "reactor-4"];
 const AVATAR: f32 = 16.0;
 const FONT_SIZE: f32 = 11.0;
+const MUTED: [f32; 4] = [0.61, 0.05, 0.62, 1.0];
 
 static BUTTON: AtomicUsize = AtomicUsize::new(0);
 static CONTENTS: AtomicUsize = AtomicUsize::new(0);
@@ -50,10 +54,22 @@ struct Reaction {
     burst: bool,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct Reactor {
+    user: u64,
+    avatar: String,
+    /// What a hover shows, empty for nothing.
+    name: String,
+}
+
 #[derive(Default)]
 struct Shown {
-    avatars: Vec<String>,
+    reactors: Vec<Reactor>,
+    /// A click on one opens the user in place of reacting.
+    clickable: bool,
     more: usize,
+    /// The names of those that have no avatar.
+    others: String,
     /// The views that drew the button, to draw again when the avatars arrive.
     views: Vec<u64>,
 }
@@ -152,9 +168,27 @@ extern "C-unwind" fn contents(row: usize, parts: usize) -> usize {
     let original: Contents = unsafe { std::mem::transmute(CONTENTS.load(Ordering::Acquire)) };
     let row = original(row, parts);
     let Some(reaction) = BUILDING.take() else { return row };
-    let (avatars, more) =
-        shown(|shown| shown.get(&reaction).map(|shown| (shown.avatars.clone(), shown.more))).unwrap_or_default();
-    let Some(native) = better_activities::native().filter(|_| row != 0 && !avatars.is_empty()) else {
+    let (reactors, clickable, more, others) = shown(|shown| {
+        let shown = shown.get(&reaction)?;
+        Some((
+            shown.reactors.clone(),
+            shown.clickable,
+            shown.more,
+            shown.others.clone(),
+        ))
+    })
+    .unwrap_or_default();
+    if row == 0 || reactors.is_empty() {
+        return row;
+    }
+    if message_decorations::hosts_views() {
+        let message = reaction.message;
+        return message_decorations::append_drawn(
+            row,
+            Box::new(move |g| draw(g, message, &reactors, clickable, more, &others)),
+        );
+    }
+    let Some(native) = better_activities::native() else {
         return row;
     };
     // SAFETY: the row is an owned element, which takes over the new line and is handed back.
@@ -164,8 +198,8 @@ extern "C-unwind" fn contents(row: usize, parts: usize) -> usize {
             style.px::<1>(style.layout.padding + 24, 6.0);
             style.flex_shrink(0.0);
         });
-        for url in &avatars {
-            line = native.push_picture(line, SharedString::owned(url), AVATAR * scale);
+        for reactor in &reactors {
+            line = native.push_picture(line, SharedString::owned(&reactor.avatar), AVATAR * scale);
         }
         if more > 0 {
             let text = native.styled(native.line(0.0), |style| {
@@ -178,12 +212,71 @@ extern "C-unwind" fn contents(row: usize, parts: usize) -> usize {
     }
 }
 
+fn draw(g: &Gpui, message: u64, reactors: &[Reactor], clickable: bool, more: usize, others: &str) -> gpui::Div {
+    let mut line = g.style(g.flex(g.div()), |style| {
+        style.put(style.layout.align_items, 4u8);
+        style.px::<2>(style.layout.gap, 2.0);
+        style.px::<1>(style.layout.padding + 24, 6.0);
+        style.flex_shrink(0.0);
+    });
+    // The button behind a tooltip can take the click, so it opens the user itself, and there is none where the click is
+    // to react.
+    for (reactor, place) in reactors.iter().zip(PLACES) {
+        let avatar = g.rounded_image(&reactor.avatar, AVATAR);
+        let ids = [message, reactor.user];
+        let avatar = match (clickable, reactor.name.as_str()) {
+            (false, _) => avatar,
+            (true, "") => g.attach_kept_click_ids(avatar, ids, |ids, _| clicked(ids)),
+            (true, name) => {
+                let arg = ids.map(|id| id.to_string()).join(":");
+                g.child(avatar, g.cover_button_owned(place, &arg, name, 0, opened))
+            }
+        };
+        line = g.child(line, avatar);
+    }
+    if more > 0 {
+        let mut number = g.child(g.div(), g.text(&format!("+{more}"), FONT_SIZE, 500.0, MUTED));
+        if clickable && !others.is_empty() {
+            number = g.child(number, g.cover_button_owned("reactor-more", "", others, 0, |_| {}));
+        }
+        line = g.child(line, number);
+    }
+    // As in Vencord, no click in here reacts.
+    match clickable {
+        true => g.attach_kept_click_ids(line, [0; 2], |_, _| {}),
+        false => line,
+    }
+}
+
+fn opened(ids: &str) {
+    if let Some((Ok(message), Ok(user))) = ids.split_once(':').map(|(a, b)| (a.parse(), b.parse())) {
+        clicked([message, user]);
+    }
+}
+
+fn clicked([message, user]: [u64; 2]) {
+    crate::bridge::dispatch_event(
+        "equicord:reactor-click",
+        json!({ "messageId": message.to_string(), "userId": user.to_string() }),
+    );
+}
+
 fn redraw(views: Vec<u64>) {
     crate::plugin_api::notifications::run_on_app(move |app| {
         for view in views {
             Gpui::notify_view(app, view);
         }
     });
+}
+
+fn names(reactors: &[Reactor]) -> String {
+    let mut names: Vec<&str> = reactors.iter().map(|reactor| reactor.name.as_str()).collect();
+    names.retain(|name| !name.is_empty());
+    if names.len() > MOST_NAMES {
+        names.truncate(MOST_NAMES);
+        names.push("...");
+    }
+    names.join(", ")
 }
 
 fn set_reactors(args: &Value) -> Result<Value, String> {
@@ -195,19 +288,28 @@ fn set_reactors(args: &Value) -> Result<Value, String> {
             .to_owned(),
         burst: args[2] == true,
     };
-    let avatars: Vec<String> = args[3]
+    let reactors: Vec<Reactor> = args[3]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(Value::as_str)
-        .filter(|url| url.starts_with("https://cdn.discordapp.com/"))
-        .map(str::to_owned)
+        .filter_map(|reactor| {
+            Some(Reactor {
+                user: super::id(&reactor["id"])?,
+                avatar: reactor["avatar"]
+                    .as_str()
+                    .filter(|url| url.starts_with("https://cdn.discordapp.com/"))?
+                    .to_owned(),
+                name: reactor["name"].as_str().unwrap_or_default().to_owned(),
+            })
+        })
         .collect();
     let views = shown(|shown| {
         let entry = shown.get_mut(&reaction)?;
-        entry.more = avatars.len().saturating_sub(MOST_AVATARS);
-        entry.avatars = avatars;
-        entry.avatars.truncate(MOST_AVATARS);
+        entry.more = reactors.len().saturating_sub(MOST_AVATARS);
+        entry.others = names(reactors.get(MOST_AVATARS..).unwrap_or_default());
+        entry.reactors = reactors;
+        entry.reactors.truncate(MOST_AVATARS);
+        entry.clickable = args[4] == true;
         Some(entry.views.clone())
     });
     let known = views.is_some();
@@ -363,6 +465,20 @@ mod tests {
     use super::*;
     use crate::utils::image::testing::load;
     use crate::utils::pins::{Address, Offset, Pins};
+
+    #[test]
+    fn the_names_behind_the_number_end_somewhere() {
+        let reactor = |name: &str| Reactor {
+            user: 1,
+            avatar: String::new(),
+            name: name.to_owned(),
+        };
+        assert_eq!(names(&[]), "");
+        assert_eq!(names(&[reactor("a"), reactor(""), reactor("b")]), "a, b");
+        let many = names(&vec![reactor("a"); MOST_NAMES + 1]);
+        assert_eq!(many.matches('a').count(), MOST_NAMES);
+        assert!(many.ends_with(", ..."));
+    }
 
     #[test]
     fn locates_the_reaction_button() {

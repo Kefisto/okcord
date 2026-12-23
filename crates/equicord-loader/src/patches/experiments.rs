@@ -102,15 +102,14 @@ fn writes_override(code: &[Instruction]) -> Option<Shape> {
     };
     let out = kept(Register::RCX)?;
     // The outcome is built in the frame and copied out as a whole: `lea rdx, [rsp + n]; mov r8d, size`.
-    let bases = code.windows(2).filter_map(|pair| {
-        (pair[0].mnemonic() == Mnemonic::Lea
+    let built = code.windows(2).filter(|pair| {
+        pair[0].mnemonic() == Mnemonic::Lea
             && pair[0].op0_register() == Register::RDX
             && pair[0].memory_base() == Register::RSP
             && pair[1].op0_register() == Register::R8D
-            && immediate(&pair[1]) == Some(OUTCOME as u64))
-        .then(|| pair[0].memory_displacement64())
+            && immediate(&pair[1]) == Some(OUTCOME as u64)
     });
-    let bases: BTreeSet<u64> = bases.collect();
+    let bases: BTreeSet<u64> = built.map(|pair| pair[0].memory_displacement64()).collect();
     let loaded_from = |register: Register, slot: u64| {
         code.iter().any(|ins| {
             ins.mnemonic() == Mnemonic::Mov
